@@ -55,12 +55,19 @@ cd "$DIR"
 mkdir -p data
 
 configure=yes
-if [ -f .env ]; then
+if [ -n "${BOT_TOKEN:-}" ]; then
+  # non-interactive mode (e.g. Vultr cloud-init user-data): values come from environment variables
+  trim() { printf '%s' "$1" | tr -d '[:space:]'; }
+  TG_TOKEN="$(trim "$BOT_TOKEN")"; TG_ADMIN="$(trim "${ADMIN_ID:?ADMIN_ID is required}")"
+  HELIUS="$(trim "${HELIUS_KEY:-}")"; ALCHEMY="$(trim "${ALCHEMY_KEY:-}")"; TG_EXTRA="$(trim "${EXTRA_CHAT_ID:-}")"
+  configure=env
+elif [ -f .env ]; then
   ask "Saved keys found. Keep them? (Y/n):" keep
   case "${keep,,}" in n|no) configure=yes ;; *) configure=no ;; esac
 fi
 
-if [ "$configure" = yes ]; then
+if [ "$configure" = yes ] || [ "$configure" = env ]; then
+ if [ "$configure" = yes ]; then
   echo
   echo "Paste each value and press Enter. Optional ones can be skipped with Enter."
   echo
@@ -69,6 +76,7 @@ if [ "$configure" = yes ]; then
   ask "3/5  Helius API key or RPC URL (Solana; Enter to skip):" HELIUS
   ask "4/5  Alchemy API key or URL (Ethereum + Robinhood Chain; Enter to skip):" ALCHEMY
   ask "5/5  Extra Telegram group/channel id for alerts (optional):" TG_EXTRA
+ fi
 
   # accept either the bare key or the full URL copied from the dashboard
   HELIUS="${HELIUS##*api-key=}"; HELIUS="${HELIUS%%&*}"
