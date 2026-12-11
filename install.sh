@@ -66,10 +66,13 @@ if [ "$configure" = yes ]; then
   echo
   ask "1/5  Telegram bot token from @BotFather (required):" TG_TOKEN required
   ask "2/5  Your Telegram user id from @userinfobot (required):" TG_ADMIN required
-  ask "3/5  Helius API key (Solana; Enter to use the free public endpoint):" HELIUS
-  ask "4/5  Alchemy API key (Ethereum + Robinhood Chain; Enter to use public endpoints):" ALCHEMY
+  ask "3/5  Helius API key or RPC URL (Solana; Enter to skip):" HELIUS
+  ask "4/5  Alchemy API key or URL (Ethereum + Robinhood Chain; Enter to skip):" ALCHEMY
   ask "5/5  Extra Telegram group/channel id for alerts (optional):" TG_EXTRA
 
+  # accept either the bare key or the full URL copied from the dashboard
+  HELIUS="${HELIUS##*api-key=}"; HELIUS="${HELIUS%%&*}"
+  ALCHEMY="${ALCHEMY##*/v2/}"; ALCHEMY="${ALCHEMY%%/*}"; ALCHEMY="${ALCHEMY%%\?*}"
   sol_wss=""; sol_http=""; eth_wss=""; eth_http=""; rh_wss=""; rh_http=""
   if [ -n "$HELIUS" ]; then
     sol_wss="wss://mainnet.helius-rpc.com/?api-key=$HELIUS"
