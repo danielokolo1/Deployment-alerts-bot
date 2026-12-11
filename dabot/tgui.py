@@ -165,12 +165,12 @@ def norm_url(text: str) -> str:
 # ============================================================== screens
 async def screen_main(app: App, uid: Optional[int] = None) -> tuple[str, KB]:
     online = sum(1 for m in app.monitors.values() if m.status.state == ChainState.ONLINE)
-    mine = len(await app.db.list_watch(user_id=uid)) if uid else len(await app.db.list_watch())
+    mine = len(await app.db.list_watch())
     text = ("🤖 <b>Token Deployment Watcher</b>\n\n"
-            "You choose the tokens. The bot watches every new deployment and alerts you <b>only</b> "
-            "when one of your tokens is deployed.\n\n"
+            "Your team shares one watchlist. The bot watches every new deployment and alerts the whole team "
+            "<b>only</b> when a token on that list is deployed.\n\n"
             f"⛓️ Chains online: <b>{online}/{len(app.monitors)}</b>\n"
-            f"👀 Tokens you're watching: <b>{mine}</b>\n"
+            f"👀 Tokens on the team watchlist: <b>{mine}</b>\n"
             f"🔔 Alerts: <b>{'ON' if app.disp.on('alerts_enabled') else 'OFF'}</b>\n\nChoose a section:")
     kb = KB([
         [B("➕ Add Token to Watchlist", callback_data="w:add")],
@@ -215,16 +215,26 @@ def watch_status(app: App, w: dict, stats: dict) -> str:
     return st
 
 
+def added_by(app: App, user_id: Optional[int], viewer: Optional[int], names: dict[int, str]) -> str:
+    if not user_id:
+        return "owner"
+    if user_id == viewer:
+        return "you"
+    return f"@{names[user_id]}" if names.get(user_id) else f"user {user_id}"
+
+
 def watch_scope(app: App, w: dict) -> str:
     ch = w.get("chain")
     return "any chain" if ch in (None, "", "any") else chain_label(app.chain(ch), ch)
 
 
 async def screen_watch(app: App, uid: Optional[int] = None) -> tuple[str, KB]:
-    items = await app.db.list_watch(user_id=uid)
+    items = await app.db.list_watch()
     stats = await app.db.watch_hit_stats()
+    names = await app.db.usernames()
     tz = app.disp.s("timezone", "UTC")
-    lines = ["📋 <b>My Watchlist</b>"]
+    team = ", ".join(added_by(app, u, uid, names) for u in app.disp.team_chats)
+    lines = ["📋 <b>Shared Team Watchlist</b>", f"<i>Everyone on the team sees this list and gets every alert: {esc(team)}</i>"]
     rows = []
     if not items:
         lines.append("\n<i>You're not watching any tokens yet. Use /corewatch, /bscwatch, /ethwatch or /solwatch, "
@@ -239,6 +249,7 @@ async def screen_watch(app: App, uid: Optional[int] = None) -> tuple[str, KB]:
             lines.append(f"• <b>{esc(w['name'])}</b> (${esc(w['symbol'])})\n"
                          f"   {esc(watch_status(app, w, stats))}\n"
                          f"   Network: {esc(watch_scope(app, w))} · added {fmt_time(w['created_at'], tz, False)}"
+                         f" by {esc(added_by(app, w.get('user_id'), uid, names))}"
                          + (" · 👤 deployer locked" if w.get("deployer") else "")
                          + (" · 📍 address set" if w.get("address") else ""))
             rows.append([B(f"{CHAIN_EMOJI.get(k, '🌐')} ${w['symbol']} · {w['name']}"[:40], callback_data=f"w:v:{w['id']}"),
@@ -257,15 +268,16 @@ async def screen_watch_add(app: App) -> tuple[str, KB]:
             "<i>Shortcuts: /corewatch · /bscwatch · /ethwatch · /solwatch</i>"), KB(rows)
 
 
-async def screen_watch_item(app: App, wid: int) -> tuple[str, KB]:
+async def screen_watch_item(app: App, wid: int, uid: Optional[int] = None) -> tuple[str, KB]:
     w = await app.db.get_watch(wid)
     if not w:
-        return "That token is no longer in your watchlist.", KB([[B("⬅️ Back", callback_data="m:watch")]])
+        return "That token is no longer on the watchlist.", KB([[B("⬅️ Back", callback_data="m:watch")]])
     stats = await app.db.watch_hit_stats()
     c = app.chain(w["chain"]) if w.get("chain") not in (None, "", "any") else None
     text = (f"👀 <b>{esc(w['name'])}</b> (${esc(w['symbol'])})\n\n"
             f"<b>Monitoring status:</b> {esc(watch_status(app, w, stats))}\n"
             f"<b>Date added:</b> {fmt_time(w['created_at'], app.disp.s('timezone', 'UTC'), False)}\n"
+            f"<b>Added by:</b> {esc(added_by(app, w.get('user_id'), uid, await app.db.usernames()))}\n"
             f"<b>Watching on:</b> {esc(watch_scope(app, w))}\n"
             f"<b>Deployer wallet:</b> {('<code>' + esc(w['deployer']) + '</code>') if w.get('deployer') else '<i>any (not locked)</i>'}\n"
             f"<b>Contract:</b> {('<code>' + esc(w['address']) + '</code>') if w.get('address') else '<i>not deployed / not set</i>'}\n\n"
@@ -523,17 +535,18 @@ async def flow_finish(update: Update, ctx, app: App) -> None:
     if kind == "watch_add":
         uid = update.effective_user.id
         chain = fl.get("chain") or "any"
-        dup = next((w for w in await app.db.list_watch(user_id=uid)
+        dup = next((w for w in await app.db.list_watch()
                     if norm_symbol(w["symbol"]) == norm_symbol(data["symbol"]) and norm_name(w["name"]) == norm_name(data["name"])
                     and (w.get("chain") or "any") == chain), None)
         if dup:
-            await show_new(update, *(await screen_watch_item(app, dup["id"])), prefix="ℹ️ This token is already in your watchlist.\n\n")
+            await show_new(update, *(await screen_watch_item(app, dup["id"], update.effective_user.id)), prefix="ℹ️ This token is already on the team watchlist.\n\n")
             return
         wid = await app.db.add_watch(data["name"], data["symbol"], chain, None, user_id=uid)
         await app.disp.reload_watch()
         where = "every supported chain" if chain == "any" else CHAIN_GROUP.get(chain, chain)
-        await show_new(update, *(await screen_watch_item(app, wid)),
-                       prefix=f"✅ Added. The bot is now watching {esc(where)} for this token.\n\n")
+        await show_new(update, *(await screen_watch_item(app, wid, update.effective_user.id)),
+                       prefix=f"✅ Added to the team watchlist. Everyone on the team sees it and gets its alerts. "
+                              f"The bot is now watching {esc(where)} for this token.\n\n")
         found = await app.disp.scan_recent(await app.db.get_watch(wid))
         if found:
             await update.effective_chat.send_message(f"🔎 Already deployed in the last 24 hours: {found} match(es), alert coming now.")
@@ -548,7 +561,7 @@ async def flow_finish(update: Update, ctx, app: App) -> None:
             if w.get("deployer") and not valid_wallet(app, w["chain"], w["deployer"]):
                 await app.db.update_watch(wid, "deployer", None)
         await app.disp.reload_watch()
-        await show_new(update, *(await screen_watch_item(app, wid)), prefix="✅ Saved.\n\n")
+        await show_new(update, *(await screen_watch_item(app, wid, update.effective_user.id)), prefix="✅ Saved.\n\n")
         if "address" in data or "chain" in data:
             found = await app.disp.scan_recent(await app.db.get_watch(wid))
             if found:
@@ -574,7 +587,8 @@ async def show_new(update: Update, text: str, kb: KB, prefix: str = "") -> None:
 
 
 def owns(w: Optional[dict], uid: Optional[int]) -> bool:
-    return bool(w) and (w.get("user_id") is None or w.get("user_id") == uid)
+    """Shared team watchlist: every authorised user (the auth gate already checked) may manage every entry."""
+    return bool(w)
 
 
 def start_flow(ctx, kind: str, steps: list[str], **extra) -> None:
@@ -739,7 +753,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         elif parts[0] == "qw":
             dep = await app.db.get_deployment(int(parts[1]))
             if dep:
-                existing = [w for w in await app.db.list_watch(dep.chain, user_id=uid) if w.get("address") == dep.address]
+                existing = [w for w in await app.db.list_watch(dep.chain) if w.get("address") == dep.address]
                 if existing:
                     note = "Already in your watchlist."
                 else:
@@ -768,7 +782,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
         # ---- watchlist
         elif parts[0] == "w" and len(parts) > 2 and parts[1] != "addc" and not owns(await app.db.get_watch(int(parts[2])), uid):
-            note = "That token is not in your watchlist."
+            note = "That token is no longer on the watchlist."
             await show(update, *(await screen_watch(app, uid)))
         elif parts[0] == "w":
             if parts[1] == "add":
@@ -779,7 +793,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 start_flow(ctx, "watch_add", WATCH_STEPS, chain=chain)
                 await flow_prompt(update, ctx, app)
             elif parts[1] == "v":
-                await show(update, *(await screen_watch_item(app, int(parts[2]))))
+                await show(update, *(await screen_watch_item(app, int(parts[2]), uid)))
             elif parts[1] == "e":
                 wid, field = int(parts[2]), parts[3]
                 w = await app.db.get_watch(wid)
@@ -790,13 +804,13 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     await flow_prompt(update, ctx, app)
             elif parts[1] == "d":
                 wid = int(parts[2])
-                await show(update, "Remove this token from your watchlist?",
+                await show(update, "Remove this token from the team watchlist? It disappears for everyone.",
                            KB([[B("🗑 Yes, remove", callback_data=f"w:dd:{wid}"), B("Cancel", callback_data=f"w:v:{wid}")]]))
             elif parts[1] == "dd":
                 await app.db.delete_watch(int(parts[2]))
                 await app.disp.reload_watch()
                 await show(update, *(await screen_watch(app, uid)))
-                note = "Removed. No more alerts for this token."
+                note = "Removed from the team watchlist. No more alerts for this token."
 
         # ---- launchpads
         elif parts[0] == "lp":

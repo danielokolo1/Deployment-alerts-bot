@@ -110,6 +110,7 @@ async def test_four_chain_commands_monitor_only_their_chain(tmp_path):
 
 async def test_contract_or_mint_address_identifies_the_token(tmp_path):
     app, bot = await boot(str(tmp_path / "a.db"))
+    app.cfg.admin_ids = [42]
     ctx, log = ctx_for(app), []
     try:
         await cmd(app, ctx, log, "solwatch")
@@ -151,15 +152,14 @@ async def test_share_alerts_with_other_users(tmp_path):
         await app.disp.on_deployment(d("bsc", "0x" + "51" * 20, "Shared Token", "SHR"))
         await settle()
         assert sorted(s["chat_id"] for s in bot.sent) == [42, 501, 502]
-        # a shared user's own watchlist is independent and private to them
+        # a shared user adds to the same team list; everyone gets the alert
         await cmd(app, ctx, log, "corewatch", uid=501)
         await say(ctx, log, "Bests Coin", uid=501)
         await say(ctx, log, "BEST", uid=501)
-        assert [w["symbol"] for w in await app.db.list_watch(user_id=42)] == ["SHR"]
+        assert sorted(w["symbol"] for w in await app.db.list_watch()) == ["BEST", "SHR"]
         await app.disp.on_deployment(d("core", "0x" + "52" * 20, "Bests Coin", "BEST"))
         await settle()
-        assert bot.sent[-1]["chat_id"] == 501 and sum(s["chat_id"] == 501 for s in bot.sent) == 2
-        assert len(bot.sent) == 4
+        assert sorted(s["chat_id"] for s in bot.sent[3:]) == [42, 501, 502]
         # unshare: no longer receives alerts and is blocked
         await cmd(app, ctx, log, "unshare", args=["@BestloveB"])
         assert app.disp.share_ids == [502]

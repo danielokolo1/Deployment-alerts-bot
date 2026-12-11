@@ -20,8 +20,9 @@ expected latency per chain.
   on an alert) so copycat tokens with the same name and ticker are ignored.
 * ⛓️ **Per-chain commands**: `/corewatch`, `/bscwatch`, `/ethwatch`, `/solwatch` (and `/rhwatch`) ask for
   name + ticker and watch only that chain. Setting a contract / mint address makes it match on the address.
-* 👥 **Share alerts**: `/share @username` lets that person use the bot and receive copies of your alerts
-  (they must open the bot and tap Start once). They also get their own private watchlist.
+* 👥 **Team watchlist**: `/share @username` adds a person to the team (they must open the bot and tap Start
+  once). Everyone on the team sees and manages one shared watchlist (with "added by"), and every alert goes
+  to every team member.
 * 📋 **My Watchlist** (`/mywatchlist`, grouped by chain): name, ticker, monitoring status, date added, remove button. Adding a contract
   address also gives on-chain activity summaries.
 * 🎯 **Upcoming launchpads**: name, chain, website, X link, launch date, status, notes. Reminders

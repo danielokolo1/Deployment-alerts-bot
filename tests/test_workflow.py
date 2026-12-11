@@ -23,9 +23,9 @@ def dep(addr_byte, name, symbol, chain="bsc", deployer=DEPLOYER, stage=Stage.INC
                       source="direct")
 
 
-async def boot(path):
+async def boot(path, admins=(42,)):
     cfg = make_cfg()
-    cfg.admin_ids = [42, 77]
+    cfg.admin_ids = list(admins)
     db = Database(path)
     await db.open()
     disp = Dispatcher(cfg, db)
@@ -99,16 +99,15 @@ async def test_full_watchlist_workflow(tmp_path):
         await settle()
         assert len(bot.sent) == 3
 
-        # 5) a second user has an independent watchlist and only gets their own alerts
+        # 5) another team member's token goes on the same shared list
         u77 = ctx_for(app)
         await tgui.on_callback(upd(log, data="w:addc:any", uid=77), u77)
         await tgui.on_text(upd(log, text="Core Cat", uid=77), u77)
         await tgui.on_text(upd(log, text="CCAT", uid=77), u77)
-        assert [w["symbol"] for w in await app.db.list_watch(user_id=77)] == ["CCAT"]
-        assert [w["symbol"] for w in await app.db.list_watch(user_id=42)] == ["RHC"]
+        assert sorted(w["symbol"] for w in await app.db.list_watch()) == ["CCAT", "RHC"]
         await app.disp.on_deployment(dep("08", "Core Cat", "CCAT", chain="core"))
         await settle()
-        assert bot.sent[-1]["chat_id"] == 77 and len(bot.sent) == 4
+        assert bot.sent[-1]["chat_id"] == 42 and len(bot.sent) == 4
 
         # 6) adding a token that was deployed minutes ago reports it right away
         await app.disp.on_deployment(dep("09", "Late Frog", "LFROG", chain="solana", deployer="Payer1111"))
@@ -133,14 +132,13 @@ async def test_full_watchlist_workflow(tmp_path):
     # 8) restart: watchlists come back from the database, monitoring resumes, no repeated alerts
     app, bot = await boot(path)
     try:
-        assert [w["symbol"] for w in await app.db.list_watch(user_id=42)] == ["LFROG"]
-        assert [w["symbol"] for w in await app.db.list_watch(user_id=77)] == ["CCAT"]
+        assert sorted(w["symbol"] for w in await app.db.list_watch()) == ["CCAT", "LFROG"]
         await app.disp.on_deployment(dep("08", "Core Cat", "CCAT", chain="core", stage=Stage.CONFIRMED))  # already alerted
         await settle()
         assert bot.sent == []
         await app.disp.on_deployment(dep("0b", "Core Cat", "CCAT", chain="bsc"))   # new deployment after restart
         await settle()
-        assert len(bot.sent) == 1 and bot.sent[0]["chat_id"] == 77
+        assert len(bot.sent) == 1 and bot.sent[0]["chat_id"] == 42
     finally:
         await shutdown(app)
 
@@ -153,7 +151,7 @@ async def test_old_database_is_migrated(tmp_path):
                         "chain TEXT NOT NULL, address TEXT, created_at REAL NOT NULL, last_activity_at REAL)")
         await c.execute("INSERT INTO watch_tokens(name, symbol, chain, created_at) VALUES ('Old One','OLD','bsc',1)")
         await c.commit()
-    app, bot = await boot(path)
+    app, bot = await boot(path, admins=(42, 77))
     try:
         w = (await app.db.list_watch(user_id=42))[0]
         assert w["user_id"] is None and w["deployer"] is None   # legacy rows go to all admins

@@ -192,10 +192,6 @@ async def test_watchlist_add_edit_remove(env):
     await press(ctx, log, f"w:e:{w['id']}:chain")
     await press(ctx, log, "f:ch:any")
     assert (await app.db.get_watch(w["id"]))["chain"] == "any"
-    # another user cannot see or remove it
-    u = upd(log, data=f"w:dd:{w['id']}", uid=77)
-    await tgui.on_callback(u, ctx)
-    assert await app.db.get_watch(w["id"]) is not None
     # remove
     await press(ctx, log, f"w:d:{w['id']}")
     await press(ctx, log, f"w:dd:{w['id']}")

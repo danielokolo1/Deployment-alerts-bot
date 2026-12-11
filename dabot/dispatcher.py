@@ -2,8 +2,8 @@
 
 Watchlist-only mode: every chain monitor still detects every new token deployment
 (and stores it, de-duplicated on chain+address), but a Telegram alert is sent ONLY when
-a deployment matches a token that a user added to their own watchlist, and only to that
-user. Random deployments are never broadcast.
+a deployment matches a token on the team's shared watchlist. The alert goes to every
+authorised user (admins + users added with /share). Random deployments are never broadcast.
 
 * Matching uses OR logic: the ticker matches (case-insensitive, "$" and spaces ignored) OR the
   name matches (normalised; equal, or the longer one contains a 5+ character watched name), OR a
@@ -275,18 +275,20 @@ class Dispatcher:
         b.last_block = ev.block_number
 
     # -------------------------------------------------------------- matching
+    @property
+    def team_chats(self) -> list[int]:
+        """Shared team watchlist: every authorised user (admins + shared users who opened the bot)."""
+        return list(dict.fromkeys(list(self.cfg.admin_ids) + self.share_ids))
+
     def chats_for(self, w: dict) -> list[int]:
-        owner = w.get("user_id")
-        chats = [owner] if owner else list(self.cfg.admin_ids)
-        if not owner or owner in self.cfg.admin_ids:   # the owner's alerts are shared with the shared users
-            chats += self.share_ids
-        return list(dict.fromkeys(chats))
+        return self.team_chats
 
     async def _check_watch_match(self, dep: Deployment, only: Optional[dict] = None) -> int:
-        """Alert the owners of watch entries that match this deployment. Returns alerts sent."""
+        """Alert the whole team when a shared watch entry matches. Each person gets one alert per deployment."""
         if not self.on("alerts_enabled"):
             return 0
         sent = 0
+        delivered: set[int] = set()
         candidates = [only] if only else self._watch
         for w in candidates:
             reason = match_reason(w, dep)
@@ -302,6 +304,9 @@ class Dispatcher:
             text = format_match(w, dep, ccfg, self.s("timezone", "UTC"), reason)
             kb = match_markup(w, dep, ccfg)
             for chat in self.chats_for(w):
+                if chat in delivered:
+                    continue   # two watch entries matched the same deployment: one alert per person
+                delivered.add(chat)
                 self._q_new.append(Outgoing(chat, text, kb))
             self._wake.set()
             sent += 1

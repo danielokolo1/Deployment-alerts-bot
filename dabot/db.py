@@ -343,6 +343,9 @@ class Database:
         await self._exec("INSERT OR REPLACE INTO known_users(user_id, username, seen_at) VALUES (?,?,?)",
                          (user_id, (username or "").lower() or None, time.time()))
 
+    async def usernames(self) -> dict[int, str]:
+        return {r[0]: r[1] for r in await self._all("SELECT user_id, username FROM known_users")}
+
     async def user_ids_for(self, usernames: list[str]) -> dict[str, int]:
         if not usernames:
             return {}
