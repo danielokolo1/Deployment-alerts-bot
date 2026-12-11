@@ -5,4 +5,4 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY dabot ./dabot
 COPY config.example.toml ./
-CMD ["python", "-m", "dabot.main", "config.toml"]
+CMD ["sh", "-c", "[ -f config.toml ] || cp config.example.toml config.toml; exec python -m dabot.main config.toml"]
