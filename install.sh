@@ -28,16 +28,16 @@ fi
 
 say "Installing basic tools"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq git curl ca-certificates >/dev/null
+apt-get -o DPkg::Lock::Timeout=600 update -qq
+apt-get -o DPkg::Lock::Timeout=600 install -y -qq git curl ca-certificates >/dev/null
 
 if ! command -v docker >/dev/null 2>&1; then
   say "Installing Docker"
-  apt-get install -y -qq docker.io >/dev/null 2>&1 || curl -fsSL https://get.docker.com | sh
+  apt-get -o DPkg::Lock::Timeout=600 install -y -qq docker.io >/dev/null 2>&1 || curl -fsSL https://get.docker.com | sh
 fi
 if ! docker compose version >/dev/null 2>&1; then
-  apt-get install -y -qq docker-compose-v2 >/dev/null 2>&1 \
-    || apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 \
+  apt-get -o DPkg::Lock::Timeout=600 install -y -qq docker-compose-v2 >/dev/null 2>&1 \
+    || apt-get -o DPkg::Lock::Timeout=600 install -y -qq docker-compose-plugin >/dev/null 2>&1 \
     || curl -fsSL https://get.docker.com | sh
 fi
 systemctl enable --now docker >/dev/null 2>&1 || true
