@@ -1,11 +1,17 @@
 """Turns monitor events into Telegram messages.
 
-* De-duplicates through the database (unique chain+address) and edits the original
-  message when a deployment moves stage (PENDING -> IN BLOCK -> CONFIRMED / DROPPED)
-  or when metadata arrives later.
-* Rate-limited send queue: new alerts first, other notices next, edits last (coalesced).
-* Watchlist: activity summaries for watched contracts, and "possible match" alerts when
-  a new deployment has the same ticker/name as a watched token without an address.
+Watchlist-only mode: every chain monitor still detects every new token deployment
+(and stores it, de-duplicated on chain+address), but a Telegram alert is sent ONLY when
+a deployment matches a token that a user added to their own watchlist, and only to that
+user. Random deployments are never broadcast.
+
+* Matching: ticker must be equal (case-insensitive, "$" ignored) AND the name must match
+  (normalised; equal, or one contains the other). Optional per-entry filters: chain and
+  deployer wallet. Pending (mempool) transactions are never reported as deployments.
+* Each (watch entry, deployment) pair is alerted at most once, recorded in the database,
+  so restarts never repeat an alert.
+* Rate-limited send queue: alerts first, other notices next.
+* Watchlist entries with a contract address also get on-chain activity summaries.
 * Launchpads: auto-switch Upcoming -> Live when a watched deployer/factory deploys.
 """
 from __future__ import annotations
@@ -13,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -23,7 +30,7 @@ from telegram.error import BadRequest, Forbidden, RetryAfter, TimedOut, NetworkE
 
 from .config import Config
 from .db import Database, norm_address
-from .fmt import chain_label, esc, format_deployment, short
+from .fmt import chain_label, esc, fmt_time, format_deployment, short
 from .models import ActivityEvent, Deployment, Stage
 
 log = logging.getLogger(__name__)
@@ -52,6 +59,74 @@ def _retry_seconds(e: RetryAfter) -> float:
     return (ra.total_seconds() if hasattr(ra, "total_seconds") else float(ra)) + 0.5
 
 
+def norm_symbol(s: Optional[str]) -> str:
+    return re.sub(r"\s+", "", s or "").lstrip("$").upper()
+
+
+def norm_name(s: Optional[str]) -> str:
+    return re.sub(r"[^0-9a-z]", "", (s or "").lower())
+
+
+def names_match(watch_name: str, dep_name: Optional[str]) -> bool:
+    a, b = norm_name(watch_name), norm_name(dep_name)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    return len(shorter) >= 3 and shorter in longer
+
+
+def watch_matches(w: dict, dep: Deployment) -> bool:
+    if norm_symbol(w["symbol"]) != norm_symbol(dep.symbol) or not norm_symbol(dep.symbol):
+        return False
+    if not names_match(w["name"], dep.name):
+        return False
+    if w.get("chain") not in (None, "", "any") and w["chain"] != dep.chain:
+        return False
+    if w.get("deployer"):
+        wd = w["deployer"].lower() if w["deployer"].startswith("0x") else w["deployer"]
+        if wd not in {dep.deployer, (dep.deployer or "").lower()}:
+            return False
+    return True
+
+
+def format_match(w: dict, dep: Deployment, cfg, tz: str) -> str:
+    txl = cfg.explorer_tx(dep.tx_hash) if cfg else ""
+    status = "✅ Confirmed" if dep.stage == Stage.CONFIRMED else "📦 In a block, awaiting confirmation"
+    lines = ["🚀 <b>NEW TOKEN DEPLOYMENT DETECTED</b>", "",
+             f"<b>Token Name:</b> {esc(dep.name)}",
+             f"<b>Ticker:</b> ${esc(dep.symbol)}",
+             f"<b>Network:</b> {esc(chain_label(cfg, dep.chain))}",
+             f"<b>Contract Address:</b> <code>{esc(dep.address)}</code>",
+             f"<b>Deployment Transaction:</b> <a href=\"{esc(txl)}\">{esc(short(dep.tx_hash, 8))}</a>",
+             f"<b>Deployer:</b> <code>{esc(dep.deployer or 'unknown')}</code>",
+             f"<b>Time Detected:</b> {fmt_time(dep.detected_at, tz)}",
+             f"<b>Status:</b> {status}",
+             "",
+             f"🎯 Matches your watchlist: <b>{esc(w['name'])}</b> (${esc(w['symbol'])})"]
+    if not w.get("deployer"):
+        lines.append("<i>Anyone can copy a name and ticker. Check the deployer before you buy. "
+                     "Tap \"Only this deployer\" to ignore copies from now on.</i>")
+    return "\n".join(lines)
+
+
+def match_markup(w: dict, dep: Deployment, cfg) -> InlineKeyboardMarkup:
+    rows = []
+    if cfg:
+        rows.append([InlineKeyboardButton("🔍 Explorer", url=cfg.explorer_address(dep.address)),
+                     InlineKeyboardButton("🧾 Transaction", url=cfg.explorer_tx(dep.tx_hash))])
+    rows.append([InlineKeyboardButton("📋 Copy address", copy_text=CopyTextButton(dep.address[:256]))])
+    extra = []
+    if not w.get("deployer") and dep.deployer:
+        extra.append(InlineKeyboardButton("👤 Only this deployer", callback_data=f"wd:{w['id']}:{dep.id}"))
+    if not w.get("address"):
+        extra.append(InlineKeyboardButton("📍 Track activity", callback_data=f"wt:{w['id']}:{dep.id}"))
+    if extra:
+        rows.append(extra)
+    return InlineKeyboardMarkup(rows)
+
+
 def deployment_markup(dep: Deployment, cfg) -> InlineKeyboardMarkup:
     rows = []
     if cfg:
@@ -72,6 +147,7 @@ class Dispatcher:
         self.settings: dict[str, str] = {}
         self._watch: list[dict] = []
         self._watch_addr: dict[str, set[str]] = {}
+        self._watch_by_symbol: dict[str, list[dict]] = {}
         self._launchpads: list[dict] = []
         self._alerted: set[int] = set()
         self._sending: set[int] = set()
@@ -103,6 +179,10 @@ class Dispatcher:
             if w.get("address"):
                 m.setdefault(w["chain"], set()).add(w["address"])
         self._watch_addr = m
+        by_sym: dict[str, list[dict]] = {}
+        for w in self._watch:
+            by_sym.setdefault(norm_symbol(w["symbol"]), []).append(w)
+        self._watch_by_symbol = by_sym
 
     async def reload_launchpads(self) -> None:
         self._launchpads = await self.db.list_launchpads()
@@ -140,38 +220,13 @@ class Dispatcher:
         self._last_err[key] = now
         await self.db.log_error(chain, message)
 
-    def should_alert(self, dep: Deployment) -> bool:
-        if not self.on("alerts_enabled"):
-            return False
-        if self.s(f"chain_{dep.chain}_alerts", "1") != "1":
-            return False
-        if dep.stage == Stage.DROPPED:
-            return False
-        if dep.stage == Stage.PENDING and not self.on("show_pending"):
-            return False
-        if self.on("tokens_only") and not dep.is_token:
-            return False
-        return True
-
     async def on_deployment(self, dep: Deployment) -> None:
         stored, is_new, stage_changed, meta_changed = await self.db.upsert_deployment(dep)
         if not (is_new or stage_changed or meta_changed):
             return
-        if stored.id in self._alerted:
-            if self.on("stage_updates"):
-                self._edits[stored.id] = None
-                self._edits.move_to_end(stored.id)
-                self._wake.set()
-        elif self.should_alert(stored):
-            self._alerted.add(stored.id)
-            await self.db.mark_alerted(stored.id)
-            ccfg = self.cfg.chains.get(stored.chain)
-            text = format_deployment(stored, ccfg, self.s("timezone", "UTC"))
-            for chat in self.recipients:
-                self._q_new.append(Outgoing(chat, text, deployment_markup(stored, ccfg), dep_id=stored.id))
-            self._wake.set()
-        if (is_new or meta_changed) and stored.stage != Stage.DROPPED:
+        if stored.stage in (Stage.INCLUDED, Stage.CONFIRMED):
             await self._check_watch_match(stored)
+        if (is_new or meta_changed) and stored.stage != Stage.DROPPED:
             await self._check_launchpad(stored)
 
     async def on_activity(self, ev: ActivityEvent) -> None:
@@ -187,37 +242,40 @@ class Dispatcher:
         b.last_block = ev.block_number
 
     # -------------------------------------------------------------- matching
-    async def _check_watch_match(self, dep: Deployment) -> None:
-        if not (dep.symbol or dep.name):
-            return
-        sym = (dep.symbol or "").lstrip("$").strip().lower()
-        name = (dep.name or "").strip().lower()
-        for w in self._watch:
-            if w["chain"] != dep.chain or w.get("address"):
-                continue
-            wsym = w["symbol"].lstrip("$").strip().lower()
-            wname = w["name"].strip().lower()
-            if not ((sym and sym == wsym) or (name and name == wname)):
+    def chats_for(self, w: dict) -> list[int]:
+        return [w["user_id"]] if w.get("user_id") else list(self.cfg.admin_ids)
+
+    async def _check_watch_match(self, dep: Deployment, only: Optional[dict] = None) -> int:
+        """Alert the owners of watch entries that match this deployment. Returns alerts sent."""
+        if not self.on("alerts_enabled") or not dep.symbol or not dep.name:
+            return 0
+        sent = 0
+        candidates = [only] if only else self._watch_by_symbol.get(norm_symbol(dep.symbol), [])
+        for w in candidates:
+            if not watch_matches(w, dep):
                 continue
             key = (w["id"], dep.id)
             if key in self._matched:
                 continue
             self._matched.add(key)
+            if not await self.db.add_watch_hit(w["id"], dep.id, w.get("user_id")):
+                continue  # already alerted before (e.g. before a restart)
             ccfg = self.cfg.chains.get(dep.chain)
-            text = (f"🎯 <b>WATCHLIST MATCH</b> · {esc(chain_label(ccfg, dep.chain))}\n\n"
-                    f"A new deployment matches your watched token <b>{esc(w['name'])}</b> (${esc(w['symbol'])}).\n"
-                    f"<b>Status:</b> {esc(dep.stage.name)}\n"
-                    f"<b>Name / Symbol:</b> {esc(dep.name or '?')} / ${esc(dep.symbol or '?')}\n"
-                    f"<b>Address:</b> <code>{esc(dep.address)}</code>\n"
-                    f"<b>Deployer:</b> <code>{esc(dep.deployer or '?')}</code>\n\n"
-                    f"<i>Same ticker/name is not proof it's the real project. Check the deployer and links.</i>")
-            kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton("✅ Track this contract", callback_data=f"wt:{w['id']}:{dep.id}")],
-                [InlineKeyboardButton("🔍 Explorer", url=ccfg.explorer_address(dep.address)) if ccfg else
-                 InlineKeyboardButton("OK", callback_data="noop"),
-                 InlineKeyboardButton("📋 Copy address", copy_text=CopyTextButton(dep.address[:256]))],
-            ])
-            await self.notify(text, kb, priority=True)
+            text = format_match(w, dep, ccfg, self.s("timezone", "UTC"))
+            kb = match_markup(w, dep, ccfg)
+            for chat in self.chats_for(w):
+                self._q_new.append(Outgoing(chat, text, kb))
+            self._wake.set()
+            sent += 1
+        return sent
+
+    async def scan_recent(self, w: dict, hours: float = 24) -> int:
+        """Run a newly added watch entry against deployments already seen (last `hours`)."""
+        n = 0
+        for dep in await self.db.deployments_since(time.time() - hours * 3600):
+            if dep.stage in (Stage.INCLUDED, Stage.CONFIRMED) and watch_matches(w, dep):
+                n += await self._check_watch_match(dep, only=w)
+        return n
 
     async def _check_launchpad(self, dep: Deployment) -> None:
         for lp in self._launchpads:
@@ -265,13 +323,14 @@ class Dispatcher:
                     f"<b>Latest tx:</b> <a href=\"{esc(ccfg.explorer_tx(b.last_tx)) if ccfg else ''}\">{esc(short(b.last_tx, 8))}</a>"
                     + (f" (block {b.last_block:,})" if b.last_block else ""))
             kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔍 Explorer", url=ccfg.explorer_address(addr))]]) if ccfg else None
-            await self.notify(text, kb)
+            await self.notify(text, kb, chats=self.chats_for(w))
             await self.db.update_watch(w["id"], "last_activity_at", now)
             b.count, b.kinds, b.last_sent = 0, collections.Counter(), now
 
     # ------------------------------------------------------------- sending
-    async def notify(self, text: str, markup: Optional[InlineKeyboardMarkup] = None, priority: bool = False) -> None:
-        for chat in self.recipients:
+    async def notify(self, text: str, markup: Optional[InlineKeyboardMarkup] = None, priority: bool = False,
+                     chats: Optional[list[int]] = None) -> None:
+        for chat in (chats if chats is not None else self.recipients):
             (self._q_new if priority else self._q_info).append(Outgoing(chat, text, markup))
         self._wake.set()
 

@@ -43,7 +43,7 @@ def test_decoders():
 
 
 @contextlib.asynccontextmanager
-async def harness(mode="launchpads", pumpportal=False):
+async def harness(mode="launchpads", pumpportal=False, watch=()):
     sol = MockSolana()
     ws_url = await sol.start()
     http = MockHttp(sol.handle_http)
@@ -56,6 +56,8 @@ async def harness(mode="launchpads", pumpportal=False):
     cfg = Config(bot_token="x", admin_ids=[42], alert_chat_ids=[], db_path=":memory:", chains={"solana": c})
     db = Database(":memory:")
     await db.open()
+    for name, sym in watch:
+        await db.add_watch(name, sym, "any", None, user_id=42)
     disp = Dispatcher(cfg, db)
     await disp.load()
     bot = FakeBot()
@@ -73,8 +75,25 @@ async def harness(mode="launchpads", pumpportal=False):
             await pp.stop()
 
 
+async def dep_of(db, addr):
+    for d in await db.recent_deployments(limit=100):
+        if d.address == addr:
+            return d
+    return None
+
+
+async def wait_dep(db, addr, stage=None, timeout=8.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        d = await dep_of(db, addr)
+        if d and (stage is None or d.stage == stage):
+            return d
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{addr} not stored at {stage}")
+
+
 async def test_pump_launch_processed_then_confirmed():
-    async with harness() as (sol, pp, mon, disp, db, bot):
+    async with harness(watch=[("Frog King", "FROG")]) as (sol, pp, mon, disp, db, bot):
         mon.start()
         await wait_for(lambda: mon.status.state == ChainState.ONLINE and len(sol.subs) == 2)
         mint, user = Keypair().pubkey(), Keypair().pubkey()
@@ -83,10 +102,10 @@ async def test_pump_launch_processed_then_confirmed():
         await sol.logs(PUMP_MINT_AUTHORITY, "processed", "sig1", logs)
         await wait_for(lambda: len(bot.sent) == 1)
         t = bot.sent[0]["text"]
-        assert "IN BLOCK" in t and "Frog King" in t and "$FROG" in t and str(mint) in t and str(user) in t
-        assert "CONFIRMED" not in t
+        assert "NEW TOKEN DEPLOYMENT DETECTED" in t and "Frog King" in t and "$FROG" in t and str(mint) in t and str(user) in t
+        assert "Solana" in t and "In a block" in t
         await sol.logs(PUMP_MINT_AUTHORITY, "confirmed", "sig1", logs)
-        await wait_for(lambda: any("CONFIRMED" in e["text"] for e in bot.edits))
+        await wait_dep(db, str(mint), Stage.CONFIRMED)
         assert len(bot.sent) == 1
         # a failed tx is ignored
         await sol.logs(PUMP_MINT_AUTHORITY, "processed", "sig2", logs, err={"x": 1})
@@ -105,7 +124,8 @@ async def test_unrecognised_event_falls_back_to_get_transaction():
         logs = ["Program log: Instruction: InitializeMint"]
         await sol.logs(PUMP_MINT_AUTHORITY, "processed", "sig9", logs)
         await sol.logs(PUMP_MINT_AUTHORITY, "confirmed", "sig9", logs)
-        await wait_for(lambda: any("Mint9" in s["text"] and "CONFIRMED" in s["text"] for s in bot.sent))
+        await wait_dep(db, "Mint9", Stage.CONFIRMED)
+        assert bot.sent == []
 
 
 async def test_all_mints_mode_uses_token_program_and_skips_nfts():
@@ -118,13 +138,13 @@ async def test_all_mints_mode_uses_token_program_and_skips_nfts():
                                 {"program": "spl-token", "parsed": {"type": "initializeMint2", "info": {"mint": mint, "decimals": dec}}}]}},
                             "meta": {}}
             await sol.logs(TOKEN_PROGRAM, "processed", sig, ["Program log: Instruction: InitializeMint2"])
-        await wait_for(lambda: any("MintFT" in s["text"] for s in bot.sent))
+        await wait_dep(db, "MintFT")
         await asyncio.sleep(0.3)
-        assert not any("MintNFT" in s["text"] for s in bot.sent)
+        assert await dep_of(db, "MintNFT") is None
 
 
 async def test_pumpportal_feed_and_dedupe_with_onchain():
-    async with harness(pumpportal=True) as (sol, pp, mon, disp, db, bot):
+    async with harness(pumpportal=True, watch=[("Portal Pup", "PUP")]) as (sol, pp, mon, disp, db, bot):
         mon.start()
         await asyncio.wait_for(pp.subscribed.wait(), 5)
         await wait_for(lambda: len(sol.subs) == 2)
@@ -132,10 +152,11 @@ async def test_pumpportal_feed_and_dedupe_with_onchain():
         await pp.emit({"signature": "sigPP", "mint": str(mint), "traderPublicKey": str(user), "txType": "create",
                        "name": "Portal Pup", "symbol": "PUP"})
         await wait_for(lambda: len(bot.sent) == 1)
-        assert "PumpPortal" in bot.sent[0]["text"] and "Portal Pup" in bot.sent[0]["text"]
+        assert "Portal Pup" in bot.sent[0]["text"]
         logs = ["Program log: Instruction: InitializeMint2", pump_event("Portal Pup", "PUP", mint, user)]
         await sol.logs(PUMP_MINT_AUTHORITY, "processed", "sigPP", logs)
         await sol.logs(PUMP_MINT_AUTHORITY, "confirmed", "sigPP", logs)
-        await wait_for(lambda: any("CONFIRMED" in e["text"] for e in bot.edits))
+        await wait_dep(db, str(mint), Stage.CONFIRMED)
+        await asyncio.sleep(0.2)
         assert len(bot.sent) == 1, "same token from two sources must not alert twice"
         assert mon.pumpportal_state == "connected"

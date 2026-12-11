@@ -16,7 +16,7 @@ from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHand
 
 from .app import App
 from .db import norm_address
-from .dispatcher import deployment_markup
+from .dispatcher import deployment_markup, norm_name, norm_symbol
 from .fmt import CHAIN_EMOJI, ago, chain_label, esc, fmt_time, format_deployment, short, tzinfo
 from .models import STATE_EMOJI, ChainState, Stage
 
@@ -26,21 +26,23 @@ STATUS_EMOJI = {"Upcoming": "🗓", "Live": "🟢", "Completed": "✅"}
 STAGE_EMOJI = {Stage.PENDING: "⏳", Stage.INCLUDED: "📦", Stage.CONFIRMED: "✅", Stage.DROPPED: "⚠️"}
 HOME = B("🏠 Main menu", callback_data="m:main")
 
-WATCH_FIELDS = {"name": "Token name", "symbol": "Ticker", "chain": "Blockchain", "address": "Contract / mint address"}
+WATCH_FIELDS = {"name": "Token name", "symbol": "Ticker", "chain": "Blockchain", "address": "Contract / mint address",
+                "deployer": "Deployer wallet"}
 LP_FIELDS = {"name": "Launchpad name", "chain": "Blockchain", "website": "Official website", "twitter": "X (Twitter) link",
              "launch_at": "Expected launch date", "status": "Launch status", "notes": "Notes",
              "watch_address": "Auto-detect address"}
-WATCH_STEPS = ["name", "symbol", "chain", "address"]
+WATCH_STEPS = ["name", "symbol"]
 LP_STEPS = ["name", "chain", "website", "twitter", "launch_at", "status", "notes", "watch_address"]
-OPTIONAL = {"address", "website", "twitter", "launch_at", "notes", "watch_address"}
+OPTIONAL = {"address", "deployer", "website", "twitter", "launch_at", "notes", "watch_address"}
 
 PROMPTS = {
     "name": "Send the <b>{label}</b>.",
-    "symbol": "Send the <b>ticker</b> (for example <code>PEPE</code>).",
-    "chain": "Choose the <b>blockchain</b>:",
-    "address": "Send the <b>contract address</b> (EVM <code>0x…</code> or Solana mint).\n"
-               "Optional, but recommended: with it you get on-chain activity alerts. Without it, you get an alert "
-               "when a new token with this ticker or name is deployed.",
+    "symbol": "Send the <b>ticker</b> (symbol), for example <code>PEPE</code>.",
+    "chain": "Choose the <b>blockchain</b> to watch, or <b>Any chain</b>:",
+    "address": "Send the token's <b>contract address</b> (EVM <code>0x…</code> or Solana mint). "
+               "The bot then also alerts you about its on-chain activity.",
+    "deployer": "Send the <b>deployer wallet</b> address. From then on, only deployments from this wallet "
+                "match, so copycat tokens with the same name and ticker are ignored.",
     "website": "Send the <b>official website</b> URL.",
     "twitter": "Send the <b>X (Twitter)</b> link or @handle.",
     "launch_at": "Send the <b>expected launch date</b>, in your time zone ({tz}):\n"
@@ -107,6 +109,19 @@ def valid_address(app: App, chain: str, text: str) -> Optional[str]:
     return t.lower() if re.fullmatch(r"0x[0-9a-fA-F]{40}", t) else None
 
 
+def valid_wallet(app: App, chain: Optional[str], text: str) -> Optional[str]:
+    if chain and chain != "any":
+        return valid_address(app, chain, text)
+    t = text.strip()
+    if re.fullmatch(r"0x[0-9a-fA-F]{40}", t):
+        return t.lower()
+    try:
+        Pubkey.from_string(t)
+        return t
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def parse_date(text: str, tz: str) -> Optional[int]:
     t = text.strip()
     for f in ("%Y-%m-%d %H:%M", "%Y-%m-%d", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%d/%m/%Y %H:%M", "%d/%m/%Y"):
@@ -128,41 +143,22 @@ def norm_url(text: str) -> str:
 
 
 # ============================================================== screens
-async def screen_main(app: App) -> tuple[str, KB]:
+async def screen_main(app: App, uid: Optional[int] = None) -> tuple[str, KB]:
     online = sum(1 for m in app.monitors.values() if m.status.state == ChainState.ONLINE)
-    today = await app.db.count_deployments(since=time.time() - 86400)
-    text = ("🤖 <b>Multi-Chain Deployment Alerts</b>\n\n"
+    mine = len(await app.db.list_watch(user_id=uid)) if uid else len(await app.db.list_watch())
+    text = ("🤖 <b>Token Deployment Watcher</b>\n\n"
+            "You choose the tokens. The bot watches every new deployment and alerts you <b>only</b> "
+            "when one of your tokens is deployed.\n\n"
             f"⛓️ Chains online: <b>{online}/{len(app.monitors)}</b>\n"
-            f"🔔 Alerts: <b>{'ON' if app.disp.on('alerts_enabled') else 'OFF'}</b>"
-            f" · {'tokens only' if app.disp.on('tokens_only') else 'all contracts'}\n"
-            f"🚀 Deployments detected (24h): <b>{today:,}</b>\n\nChoose a section:")
+            f"👀 Tokens you're watching: <b>{mine}</b>\n"
+            f"🔔 Alerts: <b>{'ON' if app.disp.on('alerts_enabled') else 'OFF'}</b>\n\nChoose a section:")
     kb = KB([
-        [B("🚀 New Deployment Alerts", callback_data="m:alerts")],
-        [B("👀 My Token Watchlist", callback_data="m:watch"), B("🎯 Upcoming Launchpads", callback_data="m:lp")],
-        [B("⛓️ Supported Blockchains", callback_data="m:chains"), B("⚙️ Settings", callback_data="m:settings")],
-        [B("📊 Monitoring Status", callback_data="m:status")],
+        [B("➕ Add Token to Watchlist", callback_data="w:add")],
+        [B("📋 My Watchlist", callback_data="m:watch")],
+        [B("🎯 Upcoming Launchpads", callback_data="m:lp"), B("⛓️ Supported Blockchains", callback_data="m:chains")],
+        [B("⚙️ Settings", callback_data="m:settings"), B("📊 Monitoring Status", callback_data="m:status")],
     ])
     return text, kb
-
-
-async def screen_alerts(app: App) -> tuple[str, KB]:
-    d = app.disp
-    lines = ["🚀 <b>New Deployment Alerts</b>\n",
-             f"Alerts: <b>{onoff(d.on('alerts_enabled'))}</b>",
-             f"Mode: <b>{'Tokens only' if d.on('tokens_only') else 'All contracts'}</b>",
-             f"Pending (mempool) alerts: <b>{onoff(d.on('show_pending'))}</b>",
-             "\n<b>Alerts per chain</b> (tap to toggle):"]
-    rows = [[B(f"🔔 Alerts {onoff(d.on('alerts_enabled'))}", callback_data="s:t:alerts_enabled")],
-            [B("🪙 Tokens only" if d.on("tokens_only") else "📄 All contracts", callback_data="s:t:tokens_only"),
-             B(f"⏳ Pending {onoff(d.on('show_pending'))}", callback_data="s:t:show_pending")]]
-    chain_btns = []
-    for k, c in app.cfg.chains.items():
-        on = d.s(f"chain_{k}_alerts", "1") == "1"
-        chain_btns.append(B(f"{CHAIN_EMOJI.get(k, '⛓️')} {c.short} {'✅' if on else '❌'}", callback_data=f"s:t:chain_{k}_alerts"))
-    rows += [chain_btns[i:i + 3] for i in range(0, len(chain_btns), 3)]
-    rows.append([B("📜 Recent deployments", callback_data="d:r:all")])
-    rows.append([HOME])
-    return "\n".join(lines), KB(rows)
 
 
 async def screen_recent(app: App, chain: str) -> tuple[str, KB]:
@@ -182,22 +178,44 @@ async def screen_recent(app: App, chain: str) -> tuple[str, KB]:
     filt = [B("All", callback_data="d:r:all")] + [B(c.short, callback_data=f"d:r:{k}") for k, c in app.cfg.chains.items()]
     rows.append(filt[:3])
     rows.append(filt[3:])
-    rows.append([B("⬅️ Back", callback_data="m:alerts"), HOME])
+    rows.append([B("⬅️ Back", callback_data="m:status"), HOME])
     return "\n".join(lines), KB(rows)
 
 
-async def screen_watch(app: App) -> tuple[str, KB]:
-    items = await app.db.list_watch()
-    lines = ["👀 <b>My Token Watchlist</b>\n"]
+def watch_status(app: App, w: dict, stats: dict) -> str:
+    if not app.disp.on("alerts_enabled"):
+        st = "⏸ Paused (alerts are off in Settings)"
+    elif w.get("chain") not in (None, "", "any") and not app.chain_enabled(w["chain"]):
+        st = "⏸ Paused (chain monitor is off)"
+    else:
+        st = "🟢 Monitoring"
+    n, last = stats.get(w["id"], (0, None))
+    if n:
+        st += f" · {n} found, last {ago(last)}"
+    return st
+
+
+def watch_scope(app: App, w: dict) -> str:
+    ch = w.get("chain")
+    return "any chain" if ch in (None, "", "any") else chain_label(app.chain(ch), ch)
+
+
+async def screen_watch(app: App, uid: Optional[int] = None) -> tuple[str, KB]:
+    items = await app.db.list_watch(user_id=uid)
+    stats = await app.db.watch_hit_stats()
+    tz = app.disp.s("timezone", "UTC")
+    lines = ["📋 <b>My Watchlist</b>\n"]
     if not items:
-        lines.append("<i>No tokens yet. Tap ➕ to add one.</i>")
+        lines.append("<i>You're not watching any tokens yet. Tap ➕ to add one.</i>")
     rows = []
     for w in items:
-        tracked = "📍" if w.get("address") else "🔎"
-        lines.append(f"{tracked} {CHAIN_EMOJI.get(w['chain'], '')} <b>{esc(w['name'])}</b> (${esc(w['symbol'])})")
-        rows.append([B(f"{CHAIN_EMOJI.get(w['chain'], '')} ${w['symbol']} · {w['name']}"[:60], callback_data=f"w:v:{w['id']}")])
-    lines.append("\n📍 = tracking on-chain activity · 🔎 = waiting for a matching deployment")
-    rows.append([B("➕ Add token", callback_data="w:add")])
+        lines.append(f"<b>{esc(w['name'])}</b> (${esc(w['symbol'])})\n"
+                     f"   {esc(watch_status(app, w, stats))}\n"
+                     f"   Added {fmt_time(w['created_at'], tz, False)} · {esc(watch_scope(app, w))}"
+                     + (" · 👤 deployer locked" if w.get("deployer") else ""))
+        rows.append([B(f"${w['symbol']} · {w['name']}"[:40], callback_data=f"w:v:{w['id']}"),
+                     B("🗑 Remove", callback_data=f"w:d:{w['id']}")])
+    rows.append([B("➕ Add Token to Watchlist", callback_data="w:add")])
     rows.append([HOME])
     return "\n".join(lines), KB(rows)
 
@@ -206,15 +224,19 @@ async def screen_watch_item(app: App, wid: int) -> tuple[str, KB]:
     w = await app.db.get_watch(wid)
     if not w:
         return "That token is no longer in your watchlist.", KB([[B("⬅️ Back", callback_data="m:watch")]])
-    c = app.chain(w["chain"])
-    addr = f"<code>{esc(w['address'])}</code>" if w.get("address") else "<i>not set (alerting on ticker/name matches)</i>"
+    stats = await app.db.watch_hit_stats()
+    c = app.chain(w["chain"]) if w.get("chain") not in (None, "", "any") else None
     text = (f"👀 <b>{esc(w['name'])}</b> (${esc(w['symbol'])})\n\n"
-            f"<b>Blockchain:</b> {esc(chain_label(c, w['chain']))}\n"
-            f"<b>Address:</b> {addr}\n"
-            f"<b>Added:</b> {fmt_time(w['created_at'], app.disp.s('timezone', 'UTC'), False)}\n"
-            f"<b>Last activity alert:</b> {ago(w.get('last_activity_at'))}")
+            f"<b>Monitoring status:</b> {esc(watch_status(app, w, stats))}\n"
+            f"<b>Date added:</b> {fmt_time(w['created_at'], app.disp.s('timezone', 'UTC'), False)}\n"
+            f"<b>Watching on:</b> {esc(watch_scope(app, w))}\n"
+            f"<b>Deployer wallet:</b> {('<code>' + esc(w['deployer']) + '</code>') if w.get('deployer') else '<i>any (not locked)</i>'}\n"
+            f"<b>Contract:</b> {('<code>' + esc(w['address']) + '</code>') if w.get('address') else '<i>not deployed / not set</i>'}\n\n"
+            "<i>A deployment matches when its ticker is the same and its name matches. "
+            "Lock a chain or deployer wallet to make matching stricter.</i>")
     rows = [[B("✏️ Name", callback_data=f"w:e:{wid}:name"), B("✏️ Ticker", callback_data=f"w:e:{wid}:symbol")],
-            [B("✏️ Chain", callback_data=f"w:e:{wid}:chain"), B("✏️ Address", callback_data=f"w:e:{wid}:address")]]
+            [B("⛓️ Chain", callback_data=f"w:e:{wid}:chain"), B("👤 Deployer", callback_data=f"w:e:{wid}:deployer")],
+            [B("📍 Contract address", callback_data=f"w:e:{wid}:address")]]
     if w.get("address") and c:
         rows.append([B("🔍 Explorer", url=c.explorer_address(w["address"]))])
     rows.append([B("🗑 Remove", callback_data=f"w:d:{wid}"), B("⬅️ Back", callback_data="m:watch")])
@@ -307,21 +329,16 @@ async def screen_settings(app: App) -> tuple[str, KB]:
     d = app.disp
     thr = d.s("watch_throttle_sec", "60")
     text = ("⚙️ <b>Settings</b>\n\n"
-            f"🔔 Deployment alerts: <b>{onoff(d.on('alerts_enabled'))}</b>\n"
-            f"🪙 Alert on: <b>{'tokens only' if d.on('tokens_only') else 'all contracts'}</b>\n"
-            f"⏳ Pending (mempool) alerts: <b>{onoff(d.on('show_pending'))}</b>\n"
-            f"✏️ Update alerts as stage changes: <b>{onoff(d.on('stage_updates'))}</b>\n"
-            f"👀 Watchlist activity summary at most every <b>{int(thr) // 60 if int(thr) >= 60 else thr}"
+            f"🔔 Watchlist deployment alerts: <b>{onoff(d.on('alerts_enabled'))}</b>\n"
+            "🚫 Alerts for random deployments: <b>OFF</b> (only your watchlist)\n"
+            f"📍 Contract activity summary at most every <b>{int(thr) // 60 if int(thr) >= 60 else thr}"
             f"{'m' if int(thr) >= 60 else 's'}</b>\n"
             f"⏰ Launch reminders: 24h <b>{onoff(d.on('reminder_24h'))}</b> · 1h <b>{onoff(d.on('reminder_1h'))}</b>\n"
             f"🌍 Time zone: <b>{esc(d.s('timezone', 'UTC'))}</b>\n\n"
             f"Admins: {', '.join(str(a) for a in app.cfg.admin_ids)}")
     kb = KB([
-        [B(f"🔔 Alerts {onoff(d.on('alerts_enabled'))}", callback_data="s:t:alerts_enabled:settings"),
-         B("🪙 Tokens only" if d.on("tokens_only") else "📄 All contracts", callback_data="s:t:tokens_only:settings")],
-        [B(f"⏳ Pending {onoff(d.on('show_pending'))}", callback_data="s:t:show_pending:settings"),
-         B(f"✏️ Stage updates {onoff(d.on('stage_updates'))}", callback_data="s:t:stage_updates:settings")],
-        [B("👀 Activity summary interval", callback_data="s:thr")],
+        [B(f"🔔 Alerts {onoff(d.on('alerts_enabled'))}", callback_data="s:t:alerts_enabled:settings")],
+        [B("📍 Activity summary interval", callback_data="s:thr")],
         [B(f"⏰ 24h {onoff(d.on('reminder_24h'))}", callback_data="s:t:reminder_24h:settings"),
          B(f"⏰ 1h {onoff(d.on('reminder_1h'))}", callback_data="s:t:reminder_1h:settings")],
         [B("🌍 Change time zone", callback_data="s:tz")],
@@ -356,8 +373,8 @@ async def screen_status(app: App) -> tuple[str, KB]:
         if st.last_error and st.state != ChainState.ONLINE:
             lines.append(f"   ⚠️ {esc(st.last_error[:160])}")
     lines += ["",
-              f"🚀 Deployments detected: <b>{total:,}</b> total · <b>{day:,}</b> in 24h",
-              f"👀 Watched tokens: <b>{watch}</b>",
+              f"🔎 Deployments scanned: <b>{total:,}</b> total · <b>{day:,}</b> in 24h (not alerted unless on a watchlist)",
+              f"👀 Watched tokens (all users): <b>{watch}</b>",
               f"🎯 Launchpads: <b>{upcoming}</b> upcoming · <b>{live}</b> live",
               f"🕒 Last successful update: <b>{ago(last_any)}</b>",
               f"📨 Telegram messages sent since start: {app.disp.sent_count:,}"]
@@ -367,18 +384,27 @@ async def screen_status(app: App) -> tuple[str, KB]:
         for e in errs:
             lines.append(f"• {ago(e['ts'])} [{esc(e['chain'] or '-')}] {esc(e['message'][:140])}")
     lines.append("\n🟢 Online · 🟠 Reconnecting · 🔴 Offline · ⚪ Disabled")
-    return "\n".join(lines), KB([[B("🔄 Refresh", callback_data="m:status"), HOME]])
+    return "\n".join(lines), KB([[B("📜 Recent detections", callback_data="d:r:all")],
+                                 [B("🔄 Refresh", callback_data="m:status"), HOME]])
 
 
-SCREENS = {"main": screen_main, "alerts": screen_alerts, "watch": screen_watch, "lp": screen_lp,
+SCREENS = {"main": screen_main, "watch": screen_watch, "lp": screen_lp,
            "chains": screen_chains, "settings": screen_settings, "status": screen_status}
 
 
 # ============================================================== flows
-def flow_kb(field: str, optional: bool, app: App) -> KB:
+async def render(name: str, app: App, uid: Optional[int]) -> tuple[str, KB]:
+    if name in ("main", "watch"):
+        return await SCREENS[name](app, uid)
+    return await SCREENS.get(name, screen_main)(app)
+
+
+def flow_kb(field: str, optional: bool, app: App, kind: str = "") -> KB:
     rows = []
     if field == "chain":
         rows = chain_picker(app)
+        if kind.startswith("watch"):
+            rows.append([B("🌐 Any chain", callback_data="f:ch:any")])
     elif field == "status":
         rows = [[B(f"{STATUS_EMOJI[s]} {s}", callback_data=f"f:st:{s}") for s in ("Upcoming", "Live", "Completed")]]
     if optional:
@@ -392,12 +418,12 @@ async def flow_prompt(update: Update, ctx, app: App) -> None:
     field = fl["steps"][fl["i"]]
     labels = WATCH_FIELDS if fl["kind"].startswith("watch") else LP_FIELDS
     prompt = PROMPTS.get(field, "Send the <b>{label}</b>.").format(label=labels.get(field, field), tz=app.disp.s("timezone", "UTC"))
-    title = {"watch_add": "➕ Add token", "lp_add": "➕ Add launchpad"}.get(fl["kind"], "✏️ Edit")
+    title = {"watch_add": "➕ Add Token to Watchlist", "lp_add": "➕ Add launchpad"}.get(fl["kind"], "✏️ Edit")
     progress = f" ({fl['i'] + 1}/{len(fl['steps'])})" if fl["kind"].endswith("_add") else ""
     optional = field in OPTIONAL
     if fl["kind"].endswith("_edit") and optional:
         prompt += "\nSend <code>-</code> to clear it."
-    await show(update, f"<b>{title}{progress}</b>\n\n{prompt}", flow_kb(field, optional and fl["kind"].endswith("_add"), app))
+    await show(update, f"<b>{title}{progress}</b>\n\n{prompt}", flow_kb(field, optional and fl["kind"].endswith("_add"), app, fl["kind"]))
 
 
 async def flow_accept(update: Update, ctx, app: App, value: Any, from_button: bool = False) -> None:
@@ -409,6 +435,16 @@ async def flow_accept(update: Update, ctx, app: App, value: Any, from_button: bo
         v = value.strip()
         if fl["kind"].endswith("_edit") and v == "-" and field in OPTIONAL:
             value = None
+        elif field == "deployer":
+            value = valid_wallet(app, chain, v)
+            if value is None:
+                await update.effective_chat.send_message("That doesn't look like a wallet address (0x… or Solana). Try again or /cancel.")
+                return
+        elif field == "address" and fl["kind"].startswith("watch"):
+            value = valid_wallet(app, chain, v)
+            if value is None:
+                await update.effective_chat.send_message("That doesn't look like a contract address (0x… or Solana mint). Try again or /cancel.")
+                return
         elif field in ("address", "watch_address"):
             value = valid_address(app, chain, v)
             if value is None:
@@ -444,17 +480,30 @@ async def flow_finish(update: Update, ctx, app: App) -> None:
     data = fl["data"]
     kind = fl["kind"]
     if kind == "watch_add":
-        wid = await app.db.add_watch(data["name"], data["symbol"], data["chain"], data.get("address"))
+        uid = update.effective_user.id
+        dup = next((w for w in await app.db.list_watch(user_id=uid)
+                    if norm_symbol(w["symbol"]) == norm_symbol(data["symbol"]) and norm_name(w["name"]) == norm_name(data["name"])),
+                   None)
+        if dup:
+            await show_new(update, *(await screen_watch_item(app, dup["id"])), prefix="ℹ️ This token is already in your watchlist.\n\n")
+            return
+        wid = await app.db.add_watch(data["name"], data["symbol"], "any", None, user_id=uid)
         await app.disp.reload_watch()
-        await show_new(update, *(await screen_watch_item(app, wid)), prefix="✅ Added to your watchlist.\n\n")
+        await show_new(update, *(await screen_watch_item(app, wid)),
+                       prefix="✅ Added. The bot is now watching every supported chain for this token.\n\n")
+        found = await app.disp.scan_recent(await app.db.get_watch(wid))
+        if found:
+            await update.effective_chat.send_message(f"🔎 Already deployed in the last 24 hours: {found} match(es), alert coming now.")
     elif kind == "watch_edit":
         wid = fl["id"]
         for f, v in data.items():
             await app.db.update_watch(wid, f, v)
-        if "chain" in data:  # address format depends on chain
+        if "chain" in data:  # address formats depend on the chain
             w = await app.db.get_watch(wid)
-            if w.get("address") and not valid_address(app, w["chain"], w["address"]):
+            if w.get("address") and not valid_wallet(app, w["chain"], w["address"]):
                 await app.db.update_watch(wid, "address", None)
+            if w.get("deployer") and not valid_wallet(app, w["chain"], w["deployer"]):
+                await app.db.update_watch(wid, "deployer", None)
         await app.disp.reload_watch()
         await show_new(update, *(await screen_watch_item(app, wid)), prefix="✅ Saved.\n\n")
     elif kind == "lp_add":
@@ -477,6 +526,10 @@ async def show_new(update: Update, text: str, kb: KB, prefix: str = "") -> None:
     await show(update, prefix + text, kb)
 
 
+def owns(w: Optional[dict], uid: Optional[int]) -> bool:
+    return bool(w) and (w.get("user_id") is None or w.get("user_id") == uid)
+
+
 def start_flow(ctx, kind: str, steps: list[str], **extra) -> None:
     ctx.user_data["flow"] = {"kind": kind, "steps": steps, "i": 0, "data": {}, **extra}
 
@@ -484,14 +537,14 @@ def start_flow(ctx, kind: str, steps: list[str], **extra) -> None:
 # ============================================================== handlers
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     ctx.user_data.pop("flow", None)
-    text, kb = await screen_main(app_of(ctx))
+    text, kb = await screen_main(app_of(ctx), update.effective_user.id if update.effective_user else None)
     await update.effective_chat.send_message(text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 def cmd_screen(name: str):
     async def handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         ctx.user_data.pop("flow", None)
-        text, kb = await SCREENS[name](app_of(ctx))
+        text, kb = await render(name, app_of(ctx), update.effective_user.id if update.effective_user else None)
         await update.effective_chat.send_message(text, parse_mode=ParseMode.HTML, reply_markup=kb,
                                                  disable_web_page_preview=True)
     return handler
@@ -515,10 +568,12 @@ async def cmd_addlaunchpad(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_chat.send_message(
-        "<b>Commands</b>\n/menu: main menu\n/alerts: deployment alerts\n/watchlist: your token watchlist\n"
+        "<b>How it works</b>\nAdd a token (name + ticker). The bot scans every new deployment on all chains and "
+        "alerts you only when one matches your watchlist. Nothing else is sent.\n\n"
+        "<b>Commands</b>\n/menu: main menu\n/watchlist: my watchlist\n"
         "/addtoken: add a token to watch\n/launchpads: upcoming launchpads\n/addlaunchpad: add a launchpad\n"
         "/chains: supported blockchains\n/settings: settings\n/status: monitoring status\n/cancel: cancel the current step\n\n"
-        "<b>Alert stages</b>\n⏳ Pending: seen in the mempool, not in a block, may never deploy\n"
+        "<b>Alert stages</b>\n(Pending mempool transactions are never reported as deployments.)\n"
         "📦 In block: included in a block, not yet confirmed\n✅ Confirmed: passed the chain's confirmation rule\n"
         "⚠️ Dropped: reorganised out, replaced or never mined", parse_mode=ParseMode.HTML)
 
@@ -547,10 +602,11 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     data = q.data or ""
     parts = data.split(":")
     note: Optional[str] = None
+    uid = update.effective_user.id if update.effective_user else None
     try:
         if parts[0] == "m":
             ctx.user_data.pop("flow", None)
-            await show(update, *(await SCREENS[parts[1]](app)))
+            await show(update, *(await render(parts[1], app, uid)))
 
         # ---- flows
         elif parts[0] == "f":
@@ -565,7 +621,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 if fl["steps"][fl["i"]] in OPTIONAL:
                     await flow_accept(update, ctx, app, None, from_button=True)
             elif parts[1] == "ch" and fl["steps"][fl["i"]] == "chain":
-                if parts[2] in app.cfg.chains:
+                if parts[2] in app.cfg.chains or (parts[2] == "any" and fl["kind"].startswith("watch")):
                     await flow_accept(update, ctx, app, parts[2], from_button=True)
             elif parts[1] == "st" and fl["steps"][fl["i"]] == "status" and parts[2] in STATUS_EMOJI:
                 await flow_accept(update, ctx, app, parts[2], from_button=True)
@@ -583,22 +639,37 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         elif parts[0] == "qw":
             dep = await app.db.get_deployment(int(parts[1]))
             if dep:
-                existing = [w for w in await app.db.list_watch(dep.chain) if w.get("address") == dep.address]
+                existing = [w for w in await app.db.list_watch(dep.chain, user_id=uid) if w.get("address") == dep.address]
                 if existing:
                     note = "Already in your watchlist."
                 else:
-                    await app.db.add_watch(dep.name or "Unknown", (dep.symbol or "?").upper(), dep.chain, dep.address)
+                    await app.db.add_watch(dep.name or "Unknown", (dep.symbol or "?").upper(), dep.chain, dep.address,
+                                           user_id=uid, deployer=dep.deployer)
                     await app.disp.reload_watch()
                     note = "👀 Added to your watchlist."
         elif parts[0] == "wt":
             wid, dep_id = int(parts[1]), int(parts[2])
             dep = await app.db.get_deployment(dep_id)
-            if dep and await app.db.get_watch(wid):
+            w = await app.db.get_watch(wid)
+            if dep and w and owns(w, uid):
                 await app.db.update_watch(wid, "address", dep.address)
+                await app.db.update_watch(wid, "chain", dep.chain)
                 await app.disp.reload_watch()
-                note = "📍 Now tracking this contract."
+                note = "📍 Now tracking this contract's activity."
+        elif parts[0] == "wd":
+            wid, dep_id = int(parts[1]), int(parts[2])
+            dep = await app.db.get_deployment(dep_id)
+            w = await app.db.get_watch(wid)
+            if dep and w and owns(w, uid) and dep.deployer:
+                await app.db.update_watch(wid, "deployer", dep.deployer)
+                await app.db.update_watch(wid, "chain", dep.chain)
+                await app.disp.reload_watch()
+                note = "👤 Locked: only this deployer on this chain will alert you now."
 
         # ---- watchlist
+        elif parts[0] == "w" and len(parts) > 2 and not owns(await app.db.get_watch(int(parts[2])), uid):
+            note = "That token is not in your watchlist."
+            await show(update, *(await screen_watch(app, uid)))
         elif parts[0] == "w":
             if parts[1] == "add":
                 start_flow(ctx, "watch_add", WATCH_STEPS)
@@ -608,7 +679,9 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             elif parts[1] == "e":
                 wid, field = int(parts[2]), parts[3]
                 w = await app.db.get_watch(wid)
-                if w:
+                if w and field == "address" and w.get("chain") in (None, "", "any"):
+                    note = "Pick the chain first (⛓️ Chain), then set the contract address."
+                elif w:
                     start_flow(ctx, "watch_edit", [field], id=wid, chain=w["chain"])
                     await flow_prompt(update, ctx, app)
             elif parts[1] == "d":
@@ -618,8 +691,8 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             elif parts[1] == "dd":
                 await app.db.delete_watch(int(parts[2]))
                 await app.disp.reload_watch()
-                await show(update, *(await screen_watch(app)))
-                note = "Removed."
+                await show(update, *(await screen_watch(app, uid)))
+                note = "Removed. No more alerts for this token."
 
         # ---- launchpads
         elif parts[0] == "lp":
@@ -662,8 +735,8 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 cur = app.disp.s(key, "1")
                 await app.db.set_setting(key, "0" if cur == "1" else "1")
                 await app.disp.reload_settings()
-                back = parts[3] if len(parts) > 3 else "alerts"
-                await show(update, *(await SCREENS[back](app)))
+                back = parts[3] if len(parts) > 3 else "settings"
+                await show(update, *(await render(back, app, uid)))
             elif parts[1] == "thr":
                 cur = app.disp.s("watch_throttle_sec", "60")
                 nxt = THROTTLES[(THROTTLES.index(cur) + 1) % len(THROTTLES)] if cur in THROTTLES else "60"
@@ -697,7 +770,6 @@ async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 def register(application: Application) -> None:
     application.add_handler(TypeHandler(Update, auth_gate), group=-1)
     application.add_handler(CommandHandler(["start", "menu"], cmd_start))
-    application.add_handler(CommandHandler("alerts", cmd_screen("alerts")))
     application.add_handler(CommandHandler("watchlist", cmd_screen("watch")))
     application.add_handler(CommandHandler("launchpads", cmd_screen("lp")))
     application.add_handler(CommandHandler("chains", cmd_screen("chains")))
@@ -713,8 +785,8 @@ def register(application: Application) -> None:
 
 
 BOT_COMMANDS = [
-    BotCommand("menu", "Main menu"), BotCommand("alerts", "New deployment alerts"),
-    BotCommand("watchlist", "My token watchlist"), BotCommand("addtoken", "Add a token to watch"),
+    BotCommand("menu", "Main menu"), BotCommand("addtoken", "Add Token to Watchlist"),
+    BotCommand("watchlist", "My Watchlist"),
     BotCommand("launchpads", "Upcoming launchpads"), BotCommand("addlaunchpad", "Add a launchpad"),
     BotCommand("chains", "Supported blockchains"), BotCommand("settings", "Settings"),
     BotCommand("status", "Monitoring status"), BotCommand("help", "Help"), BotCommand("cancel", "Cancel current step"),

@@ -138,13 +138,13 @@ async def test_all_screens_render(env):
                                               deployer="0x" + "3" * 40, stage=Stage.INCLUDED, block_number=5,
                                               timestamp=int(time.time()), name="A <b>&", symbol="A", is_token=True))
     await app.db.log_error("bsc", "boom <x>")
-    for s in ("main", "alerts", "watch", "lp", "chains", "settings", "status"):
+    for s in ("main", "watch", "lp", "chains", "settings", "status"):
         await press(ctx, log, f"m:{s}")
     await press(ctx, log, "d:r:all")
     await press(ctx, log, "d:r:bsc")
     await press(ctx, log, "d:v:1")
     assert any("A &lt;b&gt;&amp;" in t for _, t, _ in log)
-    for cmd in ("alerts", "watch", "lp", "chains", "settings", "status"):
+    for cmd in ("watch", "lp", "chains", "settings", "status"):
         await tgui.cmd_screen(cmd)(upd(log), ctx)
     await tgui.cmd_start(upd(log), ctx)
     await tgui.cmd_help(upd(log), ctx)
@@ -155,39 +155,49 @@ async def test_watchlist_add_edit_remove(env):
     await press(ctx, log, "w:add")
     await say(ctx, log, "Pepe Coin")
     await say(ctx, log, "$pepe")
-    await say(ctx, log, "typing a chain")            # must use buttons
-    assert "buttons" in log[-1][1]
-    await press(ctx, log, "f:ch:bsc")
-    await say(ctx, log, "not-an-address")
-    assert "valid" in log[-1][1]
-    await say(ctx, log, "0x" + "AB" * 20)
     w = (await app.db.list_watch())[0]
-    assert (w["name"], w["symbol"], w["chain"], w["address"]) == ("Pepe Coin", "PEPE", "bsc", "0x" + "ab" * 20)
-    assert app.disp.watched_addresses("bsc") == {"0x" + "ab" * 20}
+    assert (w["name"], w["symbol"], w["chain"], w["user_id"]) == ("Pepe Coin", "PEPE", "any", 42)
+    assert "Added" in log[-1][1] and "Monitoring" in log[-1][1]
+    # duplicate (case / $ / spacing differences) is not added twice
+    await press(ctx, log, "w:add")
+    await say(ctx, log, "pepe coin")
+    await say(ctx, log, "PEPE")
+    assert len(await app.db.list_watch()) == 1 and "already" in log[-1][1]
+    # list shows name, ticker, status, date added
+    await press(ctx, log, "m:watch")
+    t = log[-1][1]
+    assert "Pepe Coin" in t and "$PEPE" in t and "🟢 Monitoring" in t and "Added 20" in t
     # edit ticker
     await press(ctx, log, f"w:e:{w['id']}:symbol")
     await say(ctx, log, "PEPE2")
     assert (await app.db.get_watch(w["id"]))["symbol"] == "PEPE2"
-    # change chain to solana: EVM address no longer valid -> cleared
+    # contract address needs a chain first
+    ans = await press(ctx, log, f"w:e:{w['id']}:address")
+    assert "chain first" in ans[0]
     await press(ctx, log, f"w:e:{w['id']}:chain")
-    await press(ctx, log, "f:ch:solana")
-    w2 = await app.db.get_watch(w["id"])
-    assert w2["chain"] == "solana" and w2["address"] is None
-    # solana address
+    assert any(b.callback_data == "f:ch:any" for row in log[-1][2].inline_keyboard for b in row)
+    await press(ctx, log, "f:ch:bsc")
     await press(ctx, log, f"w:e:{w['id']}:address")
-    await say(ctx, log, "So11111111111111111111111111111111111111112")
-    assert (await app.db.get_watch(w["id"]))["address"] == "So11111111111111111111111111111111111111112"
-    # add without address (skip)
-    await press(ctx, log, "w:add")
-    await say(ctx, log, "Future")
-    await say(ctx, log, "FUT")
-    await press(ctx, log, "f:ch:core")
-    await press(ctx, log, "f:skip")
-    assert len(await app.db.list_watch()) == 2
+    await say(ctx, log, "not-an-address")
+    assert "doesn't look like" in log[-1][1]
+    await say(ctx, log, "0x" + "AB" * 20)
+    assert app.disp.watched_addresses("bsc") == {"0x" + "ab" * 20}
+    # deployer lock
+    await press(ctx, log, f"w:e:{w['id']}:deployer")
+    await say(ctx, log, "0x" + "CD" * 20)
+    assert (await app.db.get_watch(w["id"]))["deployer"] == "0x" + "cd" * 20
+    # back to any chain keeps the EVM addresses (still valid formats)
+    await press(ctx, log, f"w:e:{w['id']}:chain")
+    await press(ctx, log, "f:ch:any")
+    assert (await app.db.get_watch(w["id"]))["chain"] == "any"
+    # another user cannot see or remove it
+    u = upd(log, data=f"w:dd:{w['id']}", uid=77)
+    await tgui.on_callback(u, ctx)
+    assert await app.db.get_watch(w["id"]) is not None
     # remove
     await press(ctx, log, f"w:d:{w['id']}")
     await press(ctx, log, f"w:dd:{w['id']}")
-    assert len(await app.db.list_watch()) == 1
+    assert await app.db.list_watch() == []
     # cancel mid-flow
     await press(ctx, log, "w:add")
     await press(ctx, log, "f:cancel")
@@ -214,7 +224,6 @@ async def test_launchpad_crud_status_and_reminders(env):
     # reminder: within 1h -> one 1h reminder, not repeated
     await check_launchpads(app.disp)
     await check_launchpads(app.disp)
-    msgs = [o for o in app.disp._q_info] + [o for o in app.disp._q_new]
     import asyncio
     await asyncio.sleep(0.2)
     assert sum("Launch in" in s["text"] for s in bot.sent) == 1
@@ -242,11 +251,10 @@ async def test_launchpad_crud_status_and_reminders(env):
 
 async def test_settings_toggles_timezone_and_quick_watch(env):
     app, ctx, log, bot = env
-    assert app.disp.on("tokens_only")
-    await press(ctx, log, "s:t:tokens_only:settings")
-    assert not app.disp.on("tokens_only")
-    await press(ctx, log, "s:t:chain_bsc_alerts")
-    assert app.disp.s("chain_bsc_alerts") == "0"
+    assert app.disp.on("alerts_enabled")
+    await press(ctx, log, "s:t:alerts_enabled:settings")
+    assert not app.disp.on("alerts_enabled")
+    await press(ctx, log, "s:t:alerts_enabled:settings")
     await press(ctx, log, "s:thr")
     assert app.disp.s("watch_throttle_sec") == "300"
     await press(ctx, log, "s:tz")

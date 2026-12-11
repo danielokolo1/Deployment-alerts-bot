@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS watch_tokens (
     last_activity_at REAL
 );
 
+CREATE TABLE IF NOT EXISTS watch_hits (
+    watch_id INTEGER NOT NULL,
+    deployment_id INTEGER NOT NULL,
+    user_id INTEGER,
+    ts REAL NOT NULL,
+    PRIMARY KEY (watch_id, deployment_id)
+);
+
 CREATE TABLE IF NOT EXISTS launchpads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -91,7 +99,7 @@ CREATE TABLE IF NOT EXISTS chain_cursor (
 """
 
 DEFAULT_SETTINGS = {
-    "alerts_enabled": "1",       # master switch for new-deployment alerts
+    "alerts_enabled": "1",       # master switch for watchlist deployment alerts
     "tokens_only": "1",          # only alert on contracts that look like tokens
     "show_pending": "1",         # send mempool (PENDING) alerts where available
     "stage_updates": "1",        # edit alerts as the stage changes
@@ -132,6 +140,10 @@ class Database:
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.execute("PRAGMA synchronous=NORMAL")
         await self.conn.executescript(SCHEMA)
+        cols = {r[1] for r in await self._all("PRAGMA table_info(watch_tokens)")}
+        for col, typ in (("user_id", "INTEGER"), ("deployer", "TEXT")):
+            if col not in cols:  # migrate databases created by older versions
+                await self.conn.execute(f"ALTER TABLE watch_tokens ADD COLUMN {col} {typ}")
         for k, v in DEFAULT_SETTINGS.items():
             await self.conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
         await self.conn.commit()
@@ -268,27 +280,51 @@ class Database:
         return [(r[0], r[1]) for r in rows]
 
     # --------------------------------------------------------------- watchlist
-    async def add_watch(self, name: str, symbol: str, chain: str, address: Optional[str]) -> int:
-        return await self._exec("INSERT INTO watch_tokens(name, symbol, chain, address, created_at) VALUES (?,?,?,?,?)",
-                                (name, symbol, chain, address, time.time()))
+    async def add_watch(self, name: str, symbol: str, chain: str = "any", address: Optional[str] = None,
+                        user_id: Optional[int] = None, deployer: Optional[str] = None) -> int:
+        return await self._exec(
+            "INSERT INTO watch_tokens(name, symbol, chain, address, created_at, user_id, deployer) VALUES (?,?,?,?,?,?,?)",
+            (name, symbol, chain or "any", address, time.time(), user_id, deployer))
 
-    async def list_watch(self, chain: Optional[str] = None) -> list[dict]:
+    async def list_watch(self, chain: Optional[str] = None, user_id: Optional[int] = None) -> list[dict]:
+        sql, args = "SELECT * FROM watch_tokens WHERE 1=1", []
         if chain:
-            rows = await self._all("SELECT * FROM watch_tokens WHERE chain=? ORDER BY id", (chain,))
-        else:
-            rows = await self._all("SELECT * FROM watch_tokens ORDER BY chain, id")
-        return [dict(r) for r in rows]
+            sql += " AND chain=?"
+            args.append(chain)
+        if user_id is not None:
+            sql += " AND (user_id=? OR user_id IS NULL)"
+            args.append(user_id)
+        sql += " ORDER BY id"
+        return [dict(r) for r in await self._all(sql, tuple(args))]
 
     async def get_watch(self, wid: int) -> Optional[dict]:
         r = await self._one("SELECT * FROM watch_tokens WHERE id=?", (wid,))
         return dict(r) if r else None
 
     async def update_watch(self, wid: int, field: str, value: Any) -> None:
-        assert field in {"name", "symbol", "chain", "address", "last_activity_at"}
+        assert field in {"name", "symbol", "chain", "address", "last_activity_at", "deployer"}
         await self._exec(f"UPDATE watch_tokens SET {field}=? WHERE id=?", (value, wid))
 
     async def delete_watch(self, wid: int) -> None:
         await self._exec("DELETE FROM watch_tokens WHERE id=?", (wid,))
+        await self._exec("DELETE FROM watch_hits WHERE watch_id=?", (wid,))
+
+    async def add_watch_hit(self, wid: int, dep_id: int, user_id: Optional[int]) -> bool:
+        """Record a match. False if this deployment was already alerted for this watch entry."""
+        async with self.lock:
+            cur = await self.conn.execute(
+                "INSERT OR IGNORE INTO watch_hits(watch_id, deployment_id, user_id, ts) VALUES (?,?,?,?)",
+                (wid, dep_id, user_id, time.time()))
+            await self.conn.commit()
+            return cur.rowcount > 0
+
+    async def watch_hit_stats(self) -> dict[int, tuple[int, float]]:
+        rows = await self._all("SELECT watch_id, COUNT(*), MAX(ts) FROM watch_hits GROUP BY watch_id")
+        return {r[0]: (r[1], r[2]) for r in rows}
+
+    async def deployments_since(self, since: float) -> list[Deployment]:
+        rows = await self._all("SELECT * FROM deployments WHERE detected_at>=? AND symbol IS NOT NULL", (since,))
+        return [self.row_to_deployment(r) for r in rows]
 
     # -------------------------------------------------------------- launchpads
     async def add_launchpad(self, data: dict) -> int:

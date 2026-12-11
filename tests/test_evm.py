@@ -45,7 +45,7 @@ async def harness(mode="lean", ws=True, confirm="depth:2", chain_id=56, settings
     for k, v in (settings or {}).items():
         await db.set_setting(k, v)
     for w in watch:
-        await db.add_watch(*w)
+        await db.add_watch(w[0], w[1], w[2], w[3], user_id=w[4] if len(w) > 4 else None)
     disp = Dispatcher(cfg, db)
     await disp.load()
     bot = FakeBot()
@@ -71,32 +71,56 @@ def deploy(chain: MockEvm, nonce: int, h: str, token=("Moon Token", "MOON", 18, 
     return tx, addr, [mint_log] if token else []
 
 
+async def dep_of(db, addr):
+    for d in await db.recent_deployments(limit=100):
+        if d.address == addr:
+            return d
+    return None
+
+
+async def wait_stage(db, addr, stage, timeout=8.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        d = await dep_of(db, addr)
+        if d and d.stage == stage:
+            return d
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{addr} never reached {stage}")
+
+
+MOON_WATCH = ("Moon Token", "MOON", "any", None, 42)
+
+
 @pytest.mark.parametrize("mode", ["lean", "full"])
 async def test_direct_deploy_pending_included_confirmed(mode):
-    async with harness(mode) as (chain, mon, disp, db, bot):
+    async with harness(mode, watch=[MOON_WATCH]) as (chain, mon, disp, db, bot):
         mon.start()
         await wait_for(lambda: mon.status.state == ChainState.ONLINE)
         await wait_for(lambda: len(chain.subs) >= 2)
         tx, addr, logs = deploy(chain, 7, "0x" + "11" * 32)
         await chain.broadcast_pending(dict(tx))
-        await wait_for(lambda: len(bot.sent) == 1)
-        assert "PENDING" in bot.sent[0]["text"] and addr in bot.sent[0]["text"] and "predicted" in bot.sent[0]["text"]
-        assert "CONFIRMED" not in bot.sent[0]["text"]
+        await wait_stage(db, addr, Stage.PENDING)
+        await asyncio.sleep(0.3)
+        assert bot.sent == [], "a pending (mempool) transaction must never be reported as a deployment"
         await chain.mine([tx], logs)
-        await wait_for(lambda: any("IN BLOCK" in e["text"] for e in bot.edits))
-        last = [e for e in bot.edits if "IN BLOCK" in e["text"]][-1]["text"]
-        assert "Moon Token" in last and "$MOON" in last and "1.00B" in last and "Direct contract deployment" in last
+        await wait_for(lambda: len(bot.sent) == 1)
+        t = bot.sent[0]["text"]
+        assert bot.sent[0]["chat_id"] == 42
+        for part in ("NEW TOKEN DEPLOYMENT DETECTED", "Token Name:</b> Moon Token", "Ticker:</b> $MOON", "BNB Smart Chain",
+                     addr, "Deployment Transaction", DEPLOYER, "Time Detected", "In a block"):
+            assert part in t, part
         for _ in range(3):
             await chain.mine([])
-        await wait_for(lambda: any("CONFIRMED" in e["text"] for e in bot.edits))
-        assert len(bot.sent) == 1, "stage changes must edit the alert, never duplicate it"
-        dep = (await db.recent_deployments())[0]
-        assert dep.stage == Stage.CONFIRMED and dep.address == addr and dep.deployer == DEPLOYER
+        dep = await wait_stage(db, addr, Stage.CONFIRMED)
+        await asyncio.sleep(0.3)
+        assert len(bot.sent) == 1, "one deployment must alert exactly once"
+        assert dep.deployer == DEPLOYER
 
 
 @pytest.mark.parametrize("mode", ["lean", "full"])
 async def test_factory_token_detected_and_existing_token_ignored(mode):
-    async with harness(mode, settings={"show_pending": "0"}) as (chain, mon, disp, db, bot):
+    async with harness(mode, watch=[("Fresh Meme", "FRESH", "any", None, 42), ("Old", "OLD", "any", None, 42)]) as (
+            chain, mon, disp, db, bot):
         mon.start()
         await wait_for(lambda: mon.status.state == ChainState.ONLINE)
         await wait_for(lambda: len(chain.subs) >= 2)
@@ -111,9 +135,11 @@ async def test_factory_token_detected_and_existing_token_ignored(mode):
         await chain.mine([call], logs)
         await wait_for(lambda: len(bot.sent) == 1)
         text = bot.sent[0]["text"]
-        assert new in text and "FRESH" in text and "factory" in text.lower() and FACTORY in text and DEPLOYER in text
+        assert new in text and "FRESH" in text and DEPLOYER in text
+        dep = await dep_of(db, new)
+        assert dep.source == "factory" and dep.factory == FACTORY
         await asyncio.sleep(0.4)
-        assert len(bot.sent) == 1 and all(old not in s["text"] for s in bot.sent)
+        assert len(bot.sent) == 1 and await dep_of(db, old) is None, "a token that already existed is not a new deployment"
 
 
 @pytest.mark.parametrize("mode", ["lean", "full"])
@@ -127,7 +153,10 @@ async def test_reconnect_and_catch_up_missed_blocks(mode):
         tx, addr, logs = deploy(chain, 1, "0x" + "33" * 32, ("Gap Token", "GAP", 9, 10 ** 18))
         await chain.mine([tx], logs)     # mined while we were disconnected
         await chain.mine([])
-        await wait_for(lambda: any(addr in s["text"] for s in bot.sent), timeout=15)
+        t0 = time.time()
+        while await dep_of(db, addr) is None and time.time() - t0 < 15:
+            await asyncio.sleep(0.1)
+        assert await dep_of(db, addr) is not None
         assert mon.status.reconnects >= 1 and mon.status.pending_supported is False
 
 
@@ -139,14 +168,15 @@ async def test_http_polling_mode_and_tag_confirmation(mode):
         assert mon.status.mode == "HTTP polling"
         tx, addr, logs = deploy(chain, 3, "0x" + "44" * 32, ("Polled", "POLL", 18, 10 ** 20))
         await chain.mine([tx], logs)
-        await wait_for(lambda: len(bot.sent) == 1)
+        await wait_stage(db, addr, Stage.INCLUDED)
         for _ in range(4):
             await chain.mine([])
-        await wait_for(lambda: any("CONFIRMED" in e["text"] and "finalized" in e["text"] for e in bot.edits))
+        dep = await wait_stage(db, addr, Stage.CONFIRMED)
+        assert "finalized" in (dep.confirm_note or "")
 
 
-async def test_full_mode_sees_plain_contracts_but_tokens_only_filters_them():
-    async with harness("full", settings={"show_pending": "0"}) as (chain, mon, disp, db, bot):
+async def test_full_mode_sees_plain_contracts_without_alerting():
+    async with harness("full") as (chain, mon, disp, db, bot):
         mon.start()
         await wait_for(lambda: mon.status.state == ChainState.ONLINE)
         tx, addr, logs = deploy(chain, 5, "0x" + "55" * 32, token=None)
@@ -155,12 +185,6 @@ async def test_full_mode_sees_plain_contracts_but_tokens_only_filters_them():
         await asyncio.sleep(0.3)
         assert bot.sent == []
         assert (await db.recent_deployments())[0].is_token is False
-        # switch to all-contracts mode: a new plain contract is now alerted
-        await db.set_setting("tokens_only", "0")
-        await disp.reload_settings()
-        tx2, addr2, _ = deploy(chain, 6, "0x" + "56" * 32, token=None)
-        await chain.mine([tx2], [])
-        await wait_for(lambda: any(addr2 in s["text"] and "CONTRACT" in s["text"] for s in bot.sent))
 
 
 async def test_wrong_chain_id_is_rejected():
@@ -171,10 +195,10 @@ async def test_wrong_chain_id_is_rejected():
 
 
 @pytest.mark.parametrize("mode", ["lean", "full"])
-async def test_watchlist_activity_and_symbol_match(mode):
+async def test_watchlist_activity_and_match(mode):
     watched = "0x" + "77" * 20
-    async with harness(mode, settings={"show_pending": "0", "watch_throttle_sec": "0"},
-                       watch=[("Watched", "WAT", "bsc", watched), ("Future", "FUT", "bsc", None)]) as (chain, mon, disp, db, bot):
+    async with harness(mode, settings={"watch_throttle_sec": "0"},
+                       watch=[("Watched", "WAT", "bsc", watched, 42), ("Future", "FUT", "any", None, 42)]) as (chain, mon, disp, db, bot):
         chain.code[watched] = 0
         mon.start()
         await wait_for(lambda: mon.status.state == ChainState.ONLINE)
@@ -184,4 +208,17 @@ async def test_watchlist_activity_and_symbol_match(mode):
         await wait_for(lambda: any("WATCHLIST ACTIVITY" in s["text"] and "1 transfer" in s["text"] for s in bot.sent), timeout=6)
         tx, addr, logs = deploy(chain, 9, "0x" + "88" * 32, ("Future Coin", "FUT", 18, 10 ** 21))
         await chain.mine([tx], logs)
-        await wait_for(lambda: any("WATCHLIST MATCH" in s["text"] for s in bot.sent))
+        await wait_for(lambda: any("NEW TOKEN DEPLOYMENT DETECTED" in s["text"] and addr in s["text"] for s in bot.sent))
+
+
+async def test_random_deployments_never_alert():
+    async with harness("lean", watch=[("Something Else", "ELSE", "any", None, 42)]) as (chain, mon, disp, db, bot):
+        mon.start()
+        await wait_for(lambda: mon.status.state == ChainState.ONLINE)
+        await wait_for(lambda: len(chain.subs) >= 2)
+        for i, tok in enumerate((("Random Dog", "RDOG", 18, 10 ** 20), ("Else Coin", "ELS", 18, 1), ("Wrong Name", "ELSE", 18, 1))):
+            tx, addr, logs = deploy(chain, 20 + i, "0x" + f"{i + 1:02x}" * 32, tok)
+            await chain.mine([tx], logs)
+            await wait_stage(db, addr, Stage.INCLUDED)
+        await asyncio.sleep(0.3)
+        assert bot.sent == [], "only tokens on a watchlist may alert (ticker AND name must match)"

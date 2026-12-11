@@ -1,20 +1,25 @@
 # Multi-Chain Deployment Alert Bot
 
-A private Telegram bot that alerts you within seconds when new tokens are deployed on
-**BNB Smart Chain, Solana, Ethereum, Robinhood Chain and Core Chain**, with a token
-watchlist, an upcoming-launchpad tracker and a live monitoring dashboard.
+A private Telegram bot that watches every new token deployment on
+**BNB Smart Chain, Solana, Ethereum, Robinhood Chain and Core Chain** and alerts you within seconds,
+**only for the tokens you put on your watchlist**. It also has an upcoming-launchpad tracker and a
+live monitoring dashboard.
 
 See [INFRASTRUCTURE.md](INFRASTRUCTURE.md) for how detection works, the RPC providers and
 expected latency per chain.
 
 ## What you get
 
-* 🚀 **New deployment alerts** with name, ticker, chain, tap-to-copy address, deployer, tx link,
-  deploy time and detection delay. One message per token, edited in place as it moves
-  ⏳ Pending → 📦 In block → ✅ Confirmed (or ⚠️ Dropped). Pending is never shown as confirmed.
-* 👀 **Token watchlist**: add/edit/remove tokens. With an address you get on-chain activity
-  summaries. Without one, you get a "watchlist match" alert when a token with that ticker/name deploys.
-  Every alert also has a 👀 Watch button.
+* ➕ **Add Token to Watchlist**: send a token name and ticker. Monitoring starts immediately on all
+  chains. Each Telegram user has their own list, stored in the database (survives restarts).
+* 🚀 **Watchlist deployment alerts only**: random deployments are never sent. An alert is sent when a
+  new deployment has the same ticker **and** a matching name, and only to the user who added it, once
+  per deployment. Mempool (pending) transactions are never reported as deployments.
+  Alert: token name, ticker, network, contract address, deployment tx link, deployer, time detected.
+* 🎯 **Stricter matching**: lock an entry to a chain or a deployer wallet (or tap "👤 Only this deployer"
+  on an alert) so copycat tokens with the same name and ticker are ignored.
+* 📋 **My Watchlist**: name, ticker, monitoring status, date added, remove button. Adding a contract
+  address also gives on-chain activity summaries.
 * 🎯 **Upcoming launchpads**: name, chain, website, X link, launch date, status, notes. Reminders
   24h and 1h before and at launch time. Optional "auto-detect address": when it deploys, the
   launchpad flips to Live automatically.
@@ -143,13 +148,12 @@ Data (deployment history, watchlist, launchpads, settings) lives in `./data/bot.
 
 ## Telegram commands
 
-`/menu` · `/alerts` · `/watchlist` · `/addtoken` · `/launchpads` · `/addlaunchpad` · `/chains` ·
+`/menu` · `/addtoken` · `/watchlist` · `/launchpads` · `/addlaunchpad` · `/chains` ·
 `/settings` · `/status` · `/help` · `/cancel`
 
 ## Tuning
 
-* Too many alerts? Settings → keep **Tokens only** on, switch off chains you don't care about
-  (🚀 New Deployment Alerts → per-chain toggles), or turn off Pending alerts.
+* Copycat alerts for a common ticker? Open the token in 📋 My Watchlist and lock its chain or deployer.
 * Upgrading a chain to a paid plan later: put the new URL in `.env`, optionally set `mode = "full"`
   (EVM) / `"all_mints"` (Solana) and `pending = true` in `config.toml`, then `docker compose restart`.
 * Adding a new EVM chain: copy a `[chains.xxx]` block in `config.toml`, set its chain id, endpoints and
