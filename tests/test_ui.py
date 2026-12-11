@@ -105,11 +105,11 @@ async def env():
     await db.close()
 
 
-def upd(log, data=None, text=None, uid=42):
+def upd(log, data=None, text=None, uid=42, username=None, args=None):
     return SimpleNamespace(
         callback_query=Query(data, log) if data is not None else None,
         effective_chat=Chat(log),
-        effective_user=SimpleNamespace(id=uid),
+        effective_user=SimpleNamespace(id=uid, username=username),
         effective_message=SimpleNamespace(text=text, reply_text=Chat(log).send_message),
     )
 
@@ -153,6 +153,7 @@ async def test_all_screens_render(env):
 async def test_watchlist_add_edit_remove(env):
     app, ctx, log, bot = env
     await press(ctx, log, "w:add")
+    await press(ctx, log, "w:addc:any")
     await say(ctx, log, "Pepe Coin")
     await say(ctx, log, "$pepe")
     w = (await app.db.list_watch())[0]
@@ -160,13 +161,14 @@ async def test_watchlist_add_edit_remove(env):
     assert "Added" in log[-1][1] and "Monitoring" in log[-1][1]
     # duplicate (case / $ / spacing differences) is not added twice
     await press(ctx, log, "w:add")
+    await press(ctx, log, "w:addc:any")
     await say(ctx, log, "pepe coin")
     await say(ctx, log, "PEPE")
     assert len(await app.db.list_watch()) == 1 and "already" in log[-1][1]
     # list shows name, ticker, status, date added
     await press(ctx, log, "m:watch")
     t = log[-1][1]
-    assert "Pepe Coin" in t and "$PEPE" in t and "🟢 Monitoring" in t and "Added 20" in t
+    assert "Pepe Coin" in t and "$PEPE" in t and "🟢 Monitoring" in t and "added 20" in t and "Any chain" in t
     # edit ticker
     await press(ctx, log, f"w:e:{w['id']}:symbol")
     await say(ctx, log, "PEPE2")
@@ -200,6 +202,7 @@ async def test_watchlist_add_edit_remove(env):
     assert await app.db.list_watch() == []
     # cancel mid-flow
     await press(ctx, log, "w:add")
+    await press(ctx, log, "w:addc:any")
     await press(ctx, log, "f:cancel")
     assert "flow" not in ctx.user_data
 

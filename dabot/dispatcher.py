@@ -77,7 +77,15 @@ def names_match(watch_name: str, dep_name: Optional[str]) -> bool:
     return len(shorter) >= 3 and shorter in longer
 
 
+def _addr(a: Optional[str]) -> str:
+    return (a or "").strip().lower() if (a or "").startswith("0x") else (a or "").strip()
+
+
 def watch_matches(w: dict, dep: Deployment) -> bool:
+    if w.get("chain") not in (None, "", "any") and w["chain"] != dep.chain:
+        return False
+    if w.get("address") and _addr(w["address"]) == _addr(dep.address):
+        return True   # exact contract / mint address: the most reliable identifier
     if norm_symbol(w["symbol"]) != norm_symbol(dep.symbol) or not norm_symbol(dep.symbol):
         return False
     if not names_match(w["name"], dep.name):
@@ -95,17 +103,17 @@ def format_match(w: dict, dep: Deployment, cfg, tz: str) -> str:
     txl = cfg.explorer_tx(dep.tx_hash) if cfg else ""
     status = "✅ Confirmed" if dep.stage == Stage.CONFIRMED else "📦 In a block, awaiting confirmation"
     lines = ["🚀 <b>NEW TOKEN DEPLOYMENT DETECTED</b>", "",
-             f"<b>Token Name:</b> {esc(dep.name)}",
-             f"<b>Ticker:</b> ${esc(dep.symbol)}",
+             f"<b>Token Name:</b> {esc(dep.name or w['name'])}",
+             f"<b>Ticker:</b> ${esc(dep.symbol or w['symbol'])}",
              f"<b>Network:</b> {esc(chain_label(cfg, dep.chain))}",
-             f"<b>Contract Address:</b> <code>{esc(dep.address)}</code>",
+             f"<b>{'Token Mint Address' if cfg and cfg.type == 'solana' else 'Contract Address'}:</b> <code>{esc(dep.address)}</code>",
              f"<b>Deployment Transaction:</b> <a href=\"{esc(txl)}\">{esc(short(dep.tx_hash, 8))}</a>",
              f"<b>Deployer:</b> <code>{esc(dep.deployer or 'unknown')}</code>",
              f"<b>Time Detected:</b> {fmt_time(dep.detected_at, tz)}",
              f"<b>Status:</b> {status}",
              "",
              f"🎯 Matches your watchlist: <b>{esc(w['name'])}</b> (${esc(w['symbol'])})"]
-    if not w.get("deployer"):
+    if not w.get("deployer") and not w.get("address"):
         lines.append("<i>Anyone can copy a name and ticker. Check the deployer before you buy. "
                      "Tap \"Only this deployer\" to ignore copies from now on.</i>")
     return "\n".join(lines)
@@ -148,6 +156,8 @@ class Dispatcher:
         self._watch: list[dict] = []
         self._watch_addr: dict[str, set[str]] = {}
         self._watch_by_symbol: dict[str, list[dict]] = {}
+        self._watch_by_address: dict[str, list[dict]] = {}
+        self.share_ids: list[int] = []
         self._launchpads: list[dict] = []
         self._alerted: set[int] = set()
         self._sending: set[int] = set()
@@ -165,12 +175,22 @@ class Dispatcher:
     # ---------------------------------------------------------------- setup
     async def load(self) -> None:
         self.settings = await self.db.get_settings()
+        await self.reload_shares()
         self._alerted.update(await self.db.recently_alerted_ids(time.time() - 86400))
         await self.reload_watch()
         await self.reload_launchpads()
 
     async def reload_settings(self) -> None:
         self.settings = await self.db.get_settings()
+        await self.reload_shares()
+
+    @property
+    def share_usernames(self) -> list[str]:
+        return [u for u in self.s("share_usernames", "").split(",") if u]
+
+    async def reload_shares(self) -> None:
+        """Telegram ids of the shared users who have opened the bot (a bot can only message users who started it)."""
+        self.share_ids = list((await self.db.user_ids_for(self.share_usernames)).values())
 
     async def reload_watch(self) -> None:
         self._watch = await self.db.list_watch()
@@ -183,6 +203,11 @@ class Dispatcher:
         for w in self._watch:
             by_sym.setdefault(norm_symbol(w["symbol"]), []).append(w)
         self._watch_by_symbol = by_sym
+        by_addr: dict[str, list[dict]] = {}
+        for w in self._watch:
+            if w.get("address"):
+                by_addr.setdefault(_addr(w["address"]), []).append(w)
+        self._watch_by_address = by_addr
 
     async def reload_launchpads(self) -> None:
         self._launchpads = await self.db.list_launchpads()
@@ -243,14 +268,23 @@ class Dispatcher:
 
     # -------------------------------------------------------------- matching
     def chats_for(self, w: dict) -> list[int]:
-        return [w["user_id"]] if w.get("user_id") else list(self.cfg.admin_ids)
+        owner = w.get("user_id")
+        chats = [owner] if owner else list(self.cfg.admin_ids)
+        if not owner or owner in self.cfg.admin_ids:   # the owner's alerts are shared with the shared users
+            chats += self.share_ids
+        return list(dict.fromkeys(chats))
 
     async def _check_watch_match(self, dep: Deployment, only: Optional[dict] = None) -> int:
         """Alert the owners of watch entries that match this deployment. Returns alerts sent."""
-        if not self.on("alerts_enabled") or not dep.symbol or not dep.name:
+        if not self.on("alerts_enabled"):
             return 0
         sent = 0
-        candidates = [only] if only else self._watch_by_symbol.get(norm_symbol(dep.symbol), [])
+        if only:
+            candidates = [only]
+        else:
+            candidates = list(self._watch_by_address.get(_addr(dep.address), []))
+            if dep.symbol and dep.name:
+                candidates += self._watch_by_symbol.get(norm_symbol(dep.symbol), [])
         for w in candidates:
             if not watch_matches(w, dep):
                 continue
@@ -272,7 +306,10 @@ class Dispatcher:
     async def scan_recent(self, w: dict, hours: float = 24) -> int:
         """Run a newly added watch entry against deployments already seen (last `hours`)."""
         n = 0
-        for dep in await self.db.deployments_since(time.time() - hours * 3600):
+        deps = await self.db.deployments_since(time.time() - hours * 3600)
+        if w.get("address"):
+            deps += await self.db.get_deployment_by_address(w["address"])
+        for dep in deps:
             if dep.stage in (Stage.INCLUDED, Stage.CONFIRMED) and watch_matches(w, dep):
                 n += await self._check_watch_match(dep, only=w)
         return n

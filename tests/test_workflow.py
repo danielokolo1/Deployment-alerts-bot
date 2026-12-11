@@ -56,6 +56,7 @@ async def test_full_watchlist_workflow(tmp_path):
     try:
         # 1) add a token via the menu (name + ticker)
         await press(ctx, log, "w:add")
+        await press(ctx, log, "w:addc:any")
         await say(ctx, log, "Robin Hood Coin")
         await say(ctx, log, "RHC")
         assert [w["symbol"] for w in await app.db.list_watch(user_id=42)] == ["RHC"]
@@ -97,7 +98,7 @@ async def test_full_watchlist_workflow(tmp_path):
 
         # 5) a second user has an independent watchlist and only gets their own alerts
         u77 = ctx_for(app)
-        await tgui.on_callback(upd(log, data="w:add", uid=77), u77)
+        await tgui.on_callback(upd(log, data="w:addc:any", uid=77), u77)
         await tgui.on_text(upd(log, text="Core Cat", uid=77), u77)
         await tgui.on_text(upd(log, text="CCAT", uid=77), u77)
         assert [w["symbol"] for w in await app.db.list_watch(user_id=77)] == ["CCAT"]
@@ -111,6 +112,7 @@ async def test_full_watchlist_workflow(tmp_path):
         await settle()
         assert len(bot.sent) == 4
         await press(ctx, log, "w:add")
+        await press(ctx, log, "w:addc:any")
         await say(ctx, log, "Late Frog")
         await say(ctx, log, "LFROG")
         await settle()

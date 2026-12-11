@@ -18,7 +18,11 @@ expected latency per chain.
   Alert: token name, ticker, network, contract address, deployment tx link, deployer, time detected.
 * 🎯 **Stricter matching**: lock an entry to a chain or a deployer wallet (or tap "👤 Only this deployer"
   on an alert) so copycat tokens with the same name and ticker are ignored.
-* 📋 **My Watchlist**: name, ticker, monitoring status, date added, remove button. Adding a contract
+* ⛓️ **Per-chain commands**: `/corewatch`, `/bscwatch`, `/ethwatch`, `/solwatch` (and `/rhwatch`) ask for
+  name + ticker and watch only that chain. Setting a contract / mint address makes it match on the address.
+* 👥 **Share alerts**: `/share @username` lets that person use the bot and receive copies of your alerts
+  (they must open the bot and tap Start once). They also get their own private watchlist.
+* 📋 **My Watchlist** (`/mywatchlist`, grouped by chain): name, ticker, monitoring status, date added, remove button. Adding a contract
   address also gives on-chain activity summaries.
 * 🎯 **Upcoming launchpads**: name, chain, website, X link, launch date, status, notes. Reminders
   24h and 1h before and at launch time. Optional "auto-detect address": when it deploys, the
@@ -148,7 +152,8 @@ Data (deployment history, watchlist, launchpads, settings) lives in `./data/bot.
 
 ## Telegram commands
 
-`/menu` · `/addtoken` · `/watchlist` · `/launchpads` · `/addlaunchpad` · `/chains` ·
+`/menu` · `/corewatch` · `/bscwatch` · `/ethwatch` · `/solwatch` · `/rhwatch` · `/mywatchlist` · `/addtoken` ·
+`/share @user` · `/unshare @user` · `/launchpads` · `/addlaunchpad` · `/chains` ·
 `/settings` · `/status` · `/help` · `/cancel`
 
 ## Tuning

@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS watch_hits (
     PRIMARY KEY (watch_id, deployment_id)
 );
 
+CREATE TABLE IF NOT EXISTS known_users (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT,
+    seen_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS launchpads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -107,6 +113,7 @@ DEFAULT_SETTINGS = {
     "timezone": "UTC",
     "reminder_24h": "1",
     "reminder_1h": "1",
+    "share_usernames": "",       # comma-separated @usernames (lowercase, no @) who may use the bot and get alerts
 }
 
 _DEP_FIELDS = [f.name for f in fields(Deployment) if f.name != "id"]
@@ -322,9 +329,26 @@ class Database:
         rows = await self._all("SELECT watch_id, COUNT(*), MAX(ts) FROM watch_hits GROUP BY watch_id")
         return {r[0]: (r[1], r[2]) for r in rows}
 
+    async def get_deployment_by_address(self, address: str) -> list[Deployment]:
+        a = address.strip()
+        rows = await self._all("SELECT * FROM deployments WHERE address=? OR address=?", (a, a.lower()))
+        return [self.row_to_deployment(r) for r in rows]
+
     async def deployments_since(self, since: float) -> list[Deployment]:
         rows = await self._all("SELECT * FROM deployments WHERE detected_at>=? AND symbol IS NOT NULL", (since,))
         return [self.row_to_deployment(r) for r in rows]
+
+    # ------------------------------------------------------------- known users
+    async def remember_user(self, user_id: int, username: Optional[str]) -> None:
+        await self._exec("INSERT OR REPLACE INTO known_users(user_id, username, seen_at) VALUES (?,?,?)",
+                         (user_id, (username or "").lower() or None, time.time()))
+
+    async def user_ids_for(self, usernames: list[str]) -> dict[str, int]:
+        if not usernames:
+            return {}
+        q = ",".join("?" * len(usernames))
+        rows = await self._all(f"SELECT username, user_id FROM known_users WHERE username IN ({q})", tuple(usernames))
+        return {r[0]: r[1] for r in rows}
 
     # -------------------------------------------------------------- launchpads
     async def add_launchpad(self, data: dict) -> int:

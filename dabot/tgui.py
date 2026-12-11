@@ -25,6 +25,11 @@ log = logging.getLogger(__name__)
 STATUS_EMOJI = {"Upcoming": "🗓", "Live": "🟢", "Completed": "✅"}
 STAGE_EMOJI = {Stage.PENDING: "⏳", Stage.INCLUDED: "📦", Stage.CONFIRMED: "✅", Stage.DROPPED: "⚠️"}
 HOME = B("🏠 Main menu", callback_data="m:main")
+# per-chain watch commands: /corewatch, /bscwatch, /ethwatch, /solwatch (+ /rhwatch)
+WATCH_COMMANDS = {"corewatch": "core", "bscwatch": "bsc", "ethwatch": "ethereum", "solwatch": "solana", "rhwatch": "robinhood"}
+CHAIN_ORDER = ["core", "bsc", "ethereum", "solana", "robinhood"]
+CHAIN_GROUP = {"core": "Core Chain", "bsc": "BSC / BEP20", "ethereum": "Ethereum", "solana": "Solana",
+               "robinhood": "Robinhood Chain", "any": "Any chain"}
 
 WATCH_FIELDS = {"name": "Token name", "symbol": "Ticker", "chain": "Blockchain", "address": "Contract / mint address",
                 "deployer": "Deployer wallet"}
@@ -59,17 +64,32 @@ def app_of(ctx: ContextTypes.DEFAULT_TYPE) -> App:
 
 
 # ============================================================== auth
+def is_allowed(app: App, user) -> bool:
+    if user is None:
+        return False
+    if user.id in app.cfg.admin_ids:
+        return True
+    return bool(user.username) and user.username.lower() in app.disp.share_usernames
+
+
 async def auth_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     app = app_of(ctx)
     user = update.effective_user
-    if user is None or user.id not in app.cfg.admin_ids:
-        if update.callback_query:
-            await update.callback_query.answer("Not authorised.", show_alert=True)
-        elif update.effective_message and update.effective_chat and update.effective_chat.type == "private":
-            await update.effective_message.reply_text(
-                f"⛔ This bot is private. Your Telegram id is {user.id if user else '?'}.")
-        log.warning("blocked unauthorised user %s", user.id if user else None)
-        raise ApplicationHandlerStop
+    if user is not None and is_allowed(app, user):
+        known = ctx.application.bot_data.setdefault("known_users", {})
+        if known.get(user.id) != user.username:   # learn username -> id (needed to message shared users)
+            known[user.id] = user.username
+            await app.db.remember_user(user.id, user.username)
+            if user.id not in app.cfg.admin_ids:
+                await app.disp.reload_shares()
+        return
+    if update.callback_query:
+        await update.callback_query.answer("Not authorised.", show_alert=True)
+    elif update.effective_message and update.effective_chat and update.effective_chat.type == "private":
+        await update.effective_message.reply_text(
+            f"⛔ This bot is private. Your Telegram id is {user.id if user else '?'}.")
+    log.warning("blocked unauthorised user %s", user.id if user else None)
+    raise ApplicationHandlerStop
 
 
 # ============================================================== helpers
@@ -204,20 +224,37 @@ async def screen_watch(app: App, uid: Optional[int] = None) -> tuple[str, KB]:
     items = await app.db.list_watch(user_id=uid)
     stats = await app.db.watch_hit_stats()
     tz = app.disp.s("timezone", "UTC")
-    lines = ["📋 <b>My Watchlist</b>\n"]
-    if not items:
-        lines.append("<i>You're not watching any tokens yet. Tap ➕ to add one.</i>")
+    lines = ["📋 <b>My Watchlist</b>"]
     rows = []
+    if not items:
+        lines.append("\n<i>You're not watching any tokens yet. Use /corewatch, /bscwatch, /ethwatch or /solwatch, "
+                     "or tap ➕ below.</i>")
+    groups: dict[str, list[dict]] = {}
     for w in items:
-        lines.append(f"<b>{esc(w['name'])}</b> (${esc(w['symbol'])})\n"
-                     f"   {esc(watch_status(app, w, stats))}\n"
-                     f"   Added {fmt_time(w['created_at'], tz, False)} · {esc(watch_scope(app, w))}"
-                     + (" · 👤 deployer locked" if w.get("deployer") else ""))
-        rows.append([B(f"${w['symbol']} · {w['name']}"[:40], callback_data=f"w:v:{w['id']}"),
-                     B("🗑 Remove", callback_data=f"w:d:{w['id']}")])
+        groups.setdefault(w.get("chain") or "any", []).append(w)
+    order = [k for k in CHAIN_ORDER if k in groups] + [k for k in groups if k not in CHAIN_ORDER]
+    for k in order:
+        lines.append(f"\n{CHAIN_EMOJI.get(k, '🌐')} <b>{esc(CHAIN_GROUP.get(k, k))}</b>")
+        for w in groups[k]:
+            lines.append(f"• <b>{esc(w['name'])}</b> (${esc(w['symbol'])})\n"
+                         f"   {esc(watch_status(app, w, stats))}\n"
+                         f"   Network: {esc(watch_scope(app, w))} · added {fmt_time(w['created_at'], tz, False)}"
+                         + (" · 👤 deployer locked" if w.get("deployer") else "")
+                         + (" · 📍 address set" if w.get("address") else ""))
+            rows.append([B(f"{CHAIN_EMOJI.get(k, '🌐')} ${w['symbol']} · {w['name']}"[:40], callback_data=f"w:v:{w['id']}"),
+                         B("🗑 Remove", callback_data=f"w:d:{w['id']}")])
     rows.append([B("➕ Add Token to Watchlist", callback_data="w:add")])
     rows.append([HOME])
     return "\n".join(lines), KB(rows)
+
+
+async def screen_watch_add(app: App) -> tuple[str, KB]:
+    btns = [B(f"{CHAIN_EMOJI.get(k, '')} {CHAIN_GROUP[k]}", callback_data=f"w:addc:{k}") for k in CHAIN_ORDER if k in app.cfg.chains]
+    rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    rows.append([B("🌐 Any chain", callback_data="w:addc:any")])
+    rows.append([B("✖️ Cancel", callback_data="m:watch")])
+    return ("➕ <b>Add Token to Watchlist</b>\n\nWhich blockchain should the bot watch for this token?\n"
+            "<i>Shortcuts: /corewatch · /bscwatch · /ethwatch · /solwatch</i>"), KB(rows)
 
 
 async def screen_watch_item(app: App, wid: int) -> tuple[str, KB]:
@@ -335,7 +372,9 @@ async def screen_settings(app: App) -> tuple[str, KB]:
             f"{'m' if int(thr) >= 60 else 's'}</b>\n"
             f"⏰ Launch reminders: 24h <b>{onoff(d.on('reminder_24h'))}</b> · 1h <b>{onoff(d.on('reminder_1h'))}</b>\n"
             f"🌍 Time zone: <b>{esc(d.s('timezone', 'UTC'))}</b>\n\n"
-            f"Admins: {', '.join(str(a) for a in app.cfg.admin_ids)}")
+            f"Admins: {', '.join(str(a) for a in app.cfg.admin_ids)}\n"
+            f"👥 Also receiving your alerts: {', '.join('@' + esc(u) for u in d.share_usernames) or 'nobody'}"
+            f" ({len(d.share_ids)} opened the bot)\n<i>Add with /share @username, remove with /unshare @username</i>")
     kb = KB([
         [B(f"🔔 Alerts {onoff(d.on('alerts_enabled'))}", callback_data="s:t:alerts_enabled:settings")],
         [B("📍 Activity summary interval", callback_data="s:thr")],
@@ -419,6 +458,8 @@ async def flow_prompt(update: Update, ctx, app: App) -> None:
     labels = WATCH_FIELDS if fl["kind"].startswith("watch") else LP_FIELDS
     prompt = PROMPTS.get(field, "Send the <b>{label}</b>.").format(label=labels.get(field, field), tz=app.disp.s("timezone", "UTC"))
     title = {"watch_add": "➕ Add Token to Watchlist", "lp_add": "➕ Add launchpad"}.get(fl["kind"], "✏️ Edit")
+    if fl["kind"] == "watch_add" and fl.get("chain") not in (None, "any"):
+        title = f"➕ {CHAIN_EMOJI.get(fl['chain'], '')} {CHAIN_GROUP.get(fl['chain'], fl['chain'])} watch"
     progress = f" ({fl['i'] + 1}/{len(fl['steps'])})" if fl["kind"].endswith("_add") else ""
     optional = field in OPTIONAL
     if fl["kind"].endswith("_edit") and optional:
@@ -481,16 +522,18 @@ async def flow_finish(update: Update, ctx, app: App) -> None:
     kind = fl["kind"]
     if kind == "watch_add":
         uid = update.effective_user.id
+        chain = fl.get("chain") or "any"
         dup = next((w for w in await app.db.list_watch(user_id=uid)
-                    if norm_symbol(w["symbol"]) == norm_symbol(data["symbol"]) and norm_name(w["name"]) == norm_name(data["name"])),
-                   None)
+                    if norm_symbol(w["symbol"]) == norm_symbol(data["symbol"]) and norm_name(w["name"]) == norm_name(data["name"])
+                    and (w.get("chain") or "any") == chain), None)
         if dup:
             await show_new(update, *(await screen_watch_item(app, dup["id"])), prefix="ℹ️ This token is already in your watchlist.\n\n")
             return
-        wid = await app.db.add_watch(data["name"], data["symbol"], "any", None, user_id=uid)
+        wid = await app.db.add_watch(data["name"], data["symbol"], chain, None, user_id=uid)
         await app.disp.reload_watch()
+        where = "every supported chain" if chain == "any" else CHAIN_GROUP.get(chain, chain)
         await show_new(update, *(await screen_watch_item(app, wid)),
-                       prefix="✅ Added. The bot is now watching every supported chain for this token.\n\n")
+                       prefix=f"✅ Added. The bot is now watching {esc(where)} for this token.\n\n")
         found = await app.disp.scan_recent(await app.db.get_watch(wid))
         if found:
             await update.effective_chat.send_message(f"🔎 Already deployed in the last 24 hours: {found} match(es), alert coming now.")
@@ -506,6 +549,10 @@ async def flow_finish(update: Update, ctx, app: App) -> None:
                 await app.db.update_watch(wid, "deployer", None)
         await app.disp.reload_watch()
         await show_new(update, *(await screen_watch_item(app, wid)), prefix="✅ Saved.\n\n")
+        if "address" in data or "chain" in data:
+            found = await app.disp.scan_recent(await app.db.get_watch(wid))
+            if found:
+                await update.effective_chat.send_message(f"🔎 Already deployed recently: {found} match(es), alert coming now.")
     elif kind == "lp_add":
         lid = await app.db.add_launchpad(data)
         await app.disp.reload_launchpads()
@@ -557,8 +604,60 @@ async def cmd_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_addtoken(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    start_flow(ctx, "watch_add", WATCH_STEPS)
-    await flow_prompt(update, ctx, app_of(ctx))
+    ctx.user_data.pop("flow", None)
+    text, kb = await screen_watch_add(app_of(ctx))
+    await update.effective_chat.send_message(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+def cmd_chainwatch(chain: str):
+    async def handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        app = app_of(ctx)
+        if chain not in app.cfg.chains:
+            await update.effective_chat.send_message("That blockchain is not configured on this bot.")
+            return
+        start_flow(ctx, "watch_add", WATCH_STEPS, chain=chain)
+        await flow_prompt(update, ctx, app)
+    return handler
+
+
+def parse_usernames(text: str) -> list[str]:
+    return [u.lstrip("@").lower() for u in re.findall(r"@?[A-Za-z][A-Za-z0-9_]{3,31}", text or "")]
+
+
+async def cmd_share(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/share @user1 @user2: these users may use the bot and also receive your watchlist alerts."""
+    app = app_of(ctx)
+    if update.effective_user.id not in app.cfg.admin_ids:
+        await update.effective_chat.send_message("Only the bot owner can do this.")
+        return
+    names = parse_usernames(" ".join(ctx.args or []))
+    if not names:
+        await update.effective_chat.send_message("Usage: /share @username1 @username2")
+        return
+    cur = app.disp.share_usernames
+    await app.db.set_setting("share_usernames", ",".join(dict.fromkeys(cur + names)))
+    await app.disp.reload_settings()
+    await update.effective_chat.send_message(*share_summary(app, "✅ Added."), parse_mode=ParseMode.HTML)
+
+
+async def cmd_unshare(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    app = app_of(ctx)
+    if update.effective_user.id not in app.cfg.admin_ids:
+        await update.effective_chat.send_message("Only the bot owner can do this.")
+        return
+    names = set(parse_usernames(" ".join(ctx.args or [])))
+    await app.db.set_setting("share_usernames", ",".join(u for u in app.disp.share_usernames if u not in names))
+    await app.disp.reload_settings()
+    await update.effective_chat.send_message(*share_summary(app, "✅ Removed."), parse_mode=ParseMode.HTML)
+
+
+def share_summary(app: App, head: str) -> tuple[str]:
+    names = app.disp.share_usernames
+    lines = [head, "", "<b>People who also receive your alerts:</b>"]
+    lines += [f"• @{esc(n)}" for n in names] or ["<i>nobody yet</i>"]
+    lines.append("\nEach person must open this bot and tap <b>Start</b> once. Telegram doesn't let a bot "
+                 "message anyone who hasn't done that. Remove someone with /unshare @username")
+    return ("\n".join(lines),)
 
 
 async def cmd_addlaunchpad(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -570,8 +669,9 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_chat.send_message(
         "<b>How it works</b>\nAdd a token (name + ticker). The bot scans every new deployment on all chains and "
         "alerts you only when one matches your watchlist. Nothing else is sent.\n\n"
-        "<b>Commands</b>\n/menu: main menu\n/watchlist: my watchlist\n"
-        "/addtoken: add a token to watch\n/launchpads: upcoming launchpads\n/addlaunchpad: add a launchpad\n"
+        "<b>Commands</b>\n/menu: main menu\n/corewatch · /bscwatch · /ethwatch · /solwatch · /rhwatch: watch a token on that chain\n"
+        "/mywatchlist: my watchlist\n/addtoken: add a token (choose the chain)\n"
+        "/share @user: also send your alerts to that person · /unshare @user\n/launchpads: upcoming launchpads\n/addlaunchpad: add a launchpad\n"
         "/chains: supported blockchains\n/settings: settings\n/status: monitoring status\n/cancel: cancel the current step\n\n"
         "<b>Alert stages</b>\n(Pending mempool transactions are never reported as deployments.)\n"
         "📦 In block: included in a block, not yet confirmed\n✅ Confirmed: passed the chain's confirmation rule\n"
@@ -667,12 +767,16 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 note = "👤 Locked: only this deployer on this chain will alert you now."
 
         # ---- watchlist
-        elif parts[0] == "w" and len(parts) > 2 and not owns(await app.db.get_watch(int(parts[2])), uid):
+        elif parts[0] == "w" and len(parts) > 2 and parts[1] != "addc" and not owns(await app.db.get_watch(int(parts[2])), uid):
             note = "That token is not in your watchlist."
             await show(update, *(await screen_watch(app, uid)))
         elif parts[0] == "w":
             if parts[1] == "add":
-                start_flow(ctx, "watch_add", WATCH_STEPS)
+                ctx.user_data.pop("flow", None)
+                await show(update, *(await screen_watch_add(app)))
+            elif parts[1] == "addc":
+                chain = parts[2] if parts[2] in app.cfg.chains else "any"
+                start_flow(ctx, "watch_add", WATCH_STEPS, chain=chain)
                 await flow_prompt(update, ctx, app)
             elif parts[1] == "v":
                 await show(update, *(await screen_watch_item(app, int(parts[2]))))
@@ -770,7 +874,11 @@ async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 def register(application: Application) -> None:
     application.add_handler(TypeHandler(Update, auth_gate), group=-1)
     application.add_handler(CommandHandler(["start", "menu"], cmd_start))
-    application.add_handler(CommandHandler("watchlist", cmd_screen("watch")))
+    application.add_handler(CommandHandler(["watchlist", "mywatchlist"], cmd_screen("watch")))
+    for cmd, chain in WATCH_COMMANDS.items():
+        application.add_handler(CommandHandler(cmd, cmd_chainwatch(chain)))
+    application.add_handler(CommandHandler("share", cmd_share))
+    application.add_handler(CommandHandler("unshare", cmd_unshare))
     application.add_handler(CommandHandler("launchpads", cmd_screen("lp")))
     application.add_handler(CommandHandler("chains", cmd_screen("chains")))
     application.add_handler(CommandHandler("settings", cmd_screen("settings")))
@@ -785,8 +893,10 @@ def register(application: Application) -> None:
 
 
 BOT_COMMANDS = [
-    BotCommand("menu", "Main menu"), BotCommand("addtoken", "Add Token to Watchlist"),
-    BotCommand("watchlist", "My Watchlist"),
+    BotCommand("menu", "Main menu"),
+    BotCommand("corewatch", "Watch a Core Chain token"), BotCommand("bscwatch", "Watch a BSC / BEP20 token"),
+    BotCommand("ethwatch", "Watch an Ethereum token"), BotCommand("solwatch", "Watch a Solana token"),
+    BotCommand("mywatchlist", "My Watchlist"), BotCommand("addtoken", "Add Token to Watchlist (any chain)"),
     BotCommand("launchpads", "Upcoming launchpads"), BotCommand("addlaunchpad", "Add a launchpad"),
     BotCommand("chains", "Supported blockchains"), BotCommand("settings", "Settings"),
     BotCommand("status", "Monitoring status"), BotCommand("help", "Help"), BotCommand("cancel", "Cancel current step"),
