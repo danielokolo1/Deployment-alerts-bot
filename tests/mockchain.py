@@ -36,6 +36,7 @@ class MockEvm:
         self.sub_counter = 0
         self.support_pending = True
         self.calls: list[str] = []
+        self.historical_state = True          # False: eth_getCode at an older block fails (pruned node)
         self._mk_block([])
 
     # ---- chain building
@@ -134,6 +135,8 @@ class MockEvm:
             return self.subs.pop(params[0], None) is not None
         if method == "eth_getCode":
             addr, blk = params[0].lower(), self._blk(params[1])
+            if not self.historical_state and params[1] != "latest":
+                raise ValueError("missing trie node (state not available)")
             created = self.code.get(addr)
             return "0x6080" if created is not None and created <= blk else "0x"
         if method == "eth_call":
@@ -241,6 +244,7 @@ class MockSolana:
         self.subs: dict[int, tuple] = {}
         self.n = 0
         self.txs: dict[str, dict] = {}
+        self.accounts: dict[str, dict] = {}
         self.conns: set = set()
         self.server = None
 
@@ -250,7 +254,7 @@ class MockSolana:
         if method == "getTransaction":
             return self.txs.get(params[0])
         if method == "getAccountInfo":
-            return {"value": None}
+            return {"value": self.accounts.get(params[0])}
         raise ValueError(method)
 
     async def _ws(self, ws):

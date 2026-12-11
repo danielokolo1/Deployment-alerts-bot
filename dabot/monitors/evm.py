@@ -28,6 +28,7 @@ from ..config import ChainConfig
 from ..db import Database
 from ..evmutil import (SEL_DECIMALS, SEL_NAME, SEL_SYMBOL, SEL_TOTAL_SUPPLY, TRANSFER_TOPIC, ZERO_TOPIC,
                        create_address, decode_abi_string, decode_uint, format_supply, hex_to_int)
+from ..launchpads import registry
 from ..models import ActivityEvent, Deployment, Stage
 from ..rpc import ConnectionLost, HttpJsonRpc, RpcError, WsJsonRpc, gather_calls
 from .base import BaseMonitor, Sink, StallError
@@ -478,23 +479,44 @@ class EvmMonitor(BaseMonitor):
                 self.block_hashes.popitem(last=False)
 
     async def _resolve_new_contracts(self, first_log: dict[str, dict], txs: dict, candidates: dict) -> None:
+        reg = registry(self.cfg)
+
+        def recipient(lg: dict) -> Optional[str]:
+            t = lg.get("topics") or []
+            return ("0x" + t[2][-40:]).lower() if len(t) > 2 and t[2] else None
+
         addrs = list(first_log)
         calls = [("eth_getCode", [a, hex(hex_to_int(first_log[a]["blockNumber"]) - 1)]) for a in addrs]
         res = await gather_calls(self.rpc, calls)
-        new_addrs = []
+        new_addrs, unproven = [], []
         for a, code in zip(addrs, res):
             if isinstance(code, ConnectionLost):
                 raise code
+            via_lp = reg.get(recipient(first_log[a]) or "")
             if isinstance(code, Exception):
-                # node without recent historical state: can't prove newness, don't guess
+                if via_lp:                      # minted straight to a known launchpad: a new token
+                    self.known.add(a)
+                    new_addrs.append(a)
+                    continue
                 if self.getcode_historical_ok:
                     self.getcode_historical_ok = False
                     await self.sink.on_error(self.cfg.key, f"eth_getCode at previous block failed ({code}); "
-                                             "factory-token detection needs an endpoint with recent state")
+                                             "using the first-mint-equals-total-supply check instead")
+                unproven.append(a)
                 continue
             self.known.add(a)
-            if code in ("0x", "0x0", None, ""):
+            if code in ("0x", "0x0", None, "") or via_lp:
                 new_addrs.append(a)
+        if unproven:
+            # no historical state on this endpoint: a token whose first mint equals its whole supply is new
+            sup = await gather_calls(self.rpc, [("eth_call", [{"to": a, "data": SEL_TOTAL_SUPPLY}, "latest"]) for a in unproven])
+            for a, r in zip(unproven, sup):
+                if isinstance(r, ConnectionLost):
+                    raise r
+                minted = hex_to_int(first_log[a].get("data") or "0x0") if (first_log[a].get("data") or "0x") != "0x" else None
+                if not isinstance(r, Exception) and minted and decode_uint(r) == minted:
+                    self.known.add(a)
+                    new_addrs.append(a)
         missing = sorted({first_log[a]["transactionHash"] for a in new_addrs if first_log[a]["transactionHash"] not in txs})
         if missing:
             got = await self._call_retry([("eth_getTransactionByHash", [h]) for h in missing], attempts=3)
@@ -505,8 +527,16 @@ class EvmMonitor(BaseMonitor):
             lg = first_log[a]
             tx = txs.get(lg["transactionHash"], {"hash": lg["transactionHash"], "from": None, "to": None})
             direct = not tx.get("to") and tx.get("from") is not None
-            candidates[a] = {"tx": tx, "block": hex_to_int(lg["blockNumber"]), "source": "direct" if direct else "factory",
-                             "factory": None if direct else ((tx.get("to") or "").lower() or None)}
+            to = (tx.get("to") or "").lower() or None
+            rcpt = recipient(lg)
+            if rcpt in reg:
+                factory = rcpt
+            elif to in reg:
+                factory = to
+            else:
+                factory = None if direct else to
+            candidates[a] = {"tx": tx, "block": hex_to_int(lg["blockNumber"]),
+                             "source": "direct" if direct and not factory else "factory", "factory": factory}
 
     async def _trace_creates(self, nums: list[int], txs: dict, candidates: dict) -> None:
         res = await gather_calls(self.rpc, [("debug_traceBlockByNumber", [hex(n), {"tracer": "callTracer"}]) for n in nums])

@@ -106,9 +106,9 @@ async def test_direct_deploy_pending_included_confirmed(mode):
         await wait_for(lambda: len(bot.sent) == 1)
         t = bot.sent[0]["text"]
         assert bot.sent[0]["chat_id"] == 42
-        for part in ("NEW TOKEN DEPLOYMENT DETECTED", "Detected Token Name:</b> Moon Token", "Detected Token Ticker:</b> $MOON",
-                     "BNB Smart Chain", addr, "Deployment Transaction", DEPLOYER, "Detection Time", "In a block",
-                     "Name match + Ticker match"):
+        for part in ("NEW TOKEN DEPLOYMENT DETECTED", "Token Name:</b> Moon Token", "Ticker:</b> $MOON",
+                     "BNB Smart Chain", "Deployment Method:</b> 📜 Traditional", addr, "Transaction:", DEPLOYER,
+                     "Detection Time", "In a block", "Name match + Ticker match"):
             assert part in t, part
         for _ in range(3):
             await chain.mine([])

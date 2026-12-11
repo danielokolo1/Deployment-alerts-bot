@@ -108,6 +108,9 @@ def format_deployment(dep: Deployment, cfg: Optional[ChainConfig], tz: str = "UT
     if dep.timestamp and dep.stage != Stage.PENDING:
         lat = f" (+{max(0.0, dep.detected_at - dep.timestamp):.1f}s after block)"
     lines.append(f"<b>Detected:</b> {fmt_time(dep.detected_at, tz)}{lat}")
+    from .launchpads import deployment_method
+    method, lp = deployment_method(dep, cfg)
+    lines.append(f"<b>Deployment Method:</b> {method}" + (f" · {esc(lp)}" if lp else ""))
     src = SOURCE_LABEL.get(dep.source, dep.source)
     if dep.factory and dep.source in ("factory", "trace"):
         src += f" <code>{esc(dep.factory)}</code>"

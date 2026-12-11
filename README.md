@@ -23,6 +23,11 @@ expected latency per chain.
 * 👥 **Team watchlist**: `/share @username` adds a person to the team (they must open the bot and tap Start
   once). Everyone on the team sees and manages one shared watchlist (with "added by"), and every alert goes
   to every team member.
+* 🏭 **Traditional and launchpad tokens**: EVM chains catch any new token on its first mint, whether it was
+  deployed directly or through a launchpad / factory (Flap, Four.meme, ... are named in alerts; add your own
+  with `[chains.<chain>.launchpads]` in `config.toml`). Solana catches pump.fun launches instantly and every
+  other token (plain SPL, Raydium LaunchLab / letsbonk, Meteora, Moonshot...) from its metadata creation.
+  `/check <address>` tells you whether the bot saw a token and whether it matches the watchlist.
 * 📋 **My Watchlist** (`/mywatchlist`, grouped by chain): name, ticker, monitoring status, date added, remove button. Adding a contract
   address also gives on-chain activity summaries.
 * 🎯 **Upcoming launchpads**: name, chain, website, X link, launch date, status, notes. Reminders

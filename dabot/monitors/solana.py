@@ -1,5 +1,12 @@
 """Solana monitor: new SPL / Token-2022 mints.
 
+Default ("launchpads") mode, two independent detectors on one websocket:
+* pump.fun: logsSubscribe(mentions pump.fun mint authority) -> CreateEvent decoded from logs (0 RPC calls).
+* Every other token, traditional or launchpad (Raydium LaunchLab / letsbonk, Meteora DBC, Moonshot,
+  plain SPL tools...): logsSubscribe(mentions Metaplex Token Metadata) at `confirmed`; a "create
+  metadata" transaction gives the token its name and ticker. It is resolved with getTransaction +
+  getAccountInfo on the lookup endpoint (only while the watchlist is not empty), NFTs are skipped.
+
 * logsSubscribe(mentions Token program / Token-2022) at `processed` commitment.
   Any successful tx whose logs contain InitializeMint / InitializeMint2 creates a mint.
 * pump.fun fast path: its CreateEvent ("Program data:" log) contains mint, name, symbol and
@@ -21,6 +28,7 @@ from solders.pubkey import Pubkey
 from ..config import ChainConfig
 from ..db import Database
 from ..evmutil import format_supply
+from ..launchpads import registry
 from ..models import ActivityEvent, Deployment, Stage
 from ..rpc import ConnectionLost, HttpJsonRpc, RpcError, WsJsonRpc
 from .base import BaseMonitor, Sink, StallError
@@ -29,6 +37,7 @@ from .evm import LRUSet
 TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+LAUNCHLAB_PROGRAM = "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj"
 METAPLEX = "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s"
 PUMP_CREATE_DISC = hashlib.sha256(b"event:CreateEvent").digest()[:8]
 # PDA(["mint-authority"], pump program): appears only in pump.fun token-creation transactions,
@@ -128,6 +137,9 @@ class SolanaMonitor(BaseMonitor):
         self.pumpportal_url = cfg.pumpportal
         self.pumpportal_state = "off"
         self._pp_task: Optional[asyncio.Task] = None
+        self.lookup: Optional[HttpJsonRpc] = None
+        self._lookup_times: list[float] = []
+        self.spl_seen = 0
 
     def start(self) -> None:
         super().start()
@@ -246,16 +258,126 @@ class SolanaMonitor(BaseMonitor):
                     pass
             return on_logs
 
+        spl_q: asyncio.Queue = asyncio.Queue(maxsize=5_000)
+
+        def on_metadata_logs(res: dict) -> None:
+            self._last_msg_at = time.time()
+            v = (res or {}).get("value") or {}
+            sig = v.get("signature")
+            logs = v.get("logs") or []
+            if not sig or v.get("err") is not None or sig in self.seen_sigs:
+                return
+            if any(PUMP_PROGRAM in line for line in logs):
+                return                       # pump.fun creations are decoded by the fast path
+            if not any(("Create" in line) and ("Metadata" in line or "IX: Create" in line or "Instruction: Create" in line)
+                       for line in logs):
+                return
+            self.seen_sigs.add(sig)
+            if not self.sink.wants_lookups():
+                return                       # nothing on the watchlist: don't spend RPC calls
+            try:
+                spl_q.put_nowait((sig, time.time()))
+            except asyncio.QueueFull:
+                pass
+
         await ws.subscribe("logsSubscribe", [{"mentions": [PUMP_MINT_AUTHORITY]}, {"commitment": "processed"}], make_handler(False))
         await ws.subscribe("logsSubscribe", [{"mentions": [PUMP_MINT_AUTHORITY]}, {"commitment": "confirmed"}], make_handler(True))
+        if self.cfg.detect_spl_creations:
+            await ws.subscribe("logsSubscribe", [{"mentions": [METAPLEX]}, {"commitment": "confirmed"}], on_metadata_logs)
         self.mark_online()
         self._watch_subs = {}
-        async with asyncio.TaskGroup() as tg:
-            for _ in range(max(1, min(self.cfg.workers, 4))):
-                tg.create_task(self._lp_worker(q))
-            tg.create_task(self._watchdog(ws))
-            tg.create_task(self._watch_sync(ws))
-            tg.create_task(self._drop_ticker())
+        lookup_url = self.cfg.lookup_http or (self.cfg.http[-1] if self.cfg.http else "")
+        self.lookup = HttpJsonRpc(lookup_url) if lookup_url and lookup_url != getattr(self.http, "url", None) else None
+        if self.lookup:
+            await self.lookup.connect()
+        try:
+            async with asyncio.TaskGroup() as tg:
+                for _ in range(2 if self.cfg.detect_spl_creations else 0):
+                    tg.create_task(self._spl_worker(spl_q))
+                for _ in range(max(1, min(self.cfg.workers, 4))):
+                    tg.create_task(self._lp_worker(q))
+                tg.create_task(self._watchdog(ws))
+                tg.create_task(self._watch_sync(ws))
+                tg.create_task(self._drop_ticker())
+        finally:
+            if self.lookup:
+                await self.lookup.close()
+                self.lookup = None
+
+    # ------------------------------------------------ SPL / other-launchpad creations
+    async def _lookup_call(self, method: str, params: list):
+        """Lookup endpoint first (keeps paid/free-tier credits for the main endpoint), main endpoint as backup."""
+        now = time.time()
+        self._lookup_times = [t for t in self._lookup_times if now - t < 1.0]
+        if len(self._lookup_times) >= 8:                # stay under public-endpoint rate limits
+            await asyncio.sleep(1.0 - (now - self._lookup_times[0]))
+        self._lookup_times.append(time.time())
+        last: Exception = RuntimeError("no endpoint")
+        for client in (self.lookup, self.http):
+            if client is None:
+                continue
+            try:
+                return await client.request(method, params)
+            except Exception as e:  # noqa: BLE001
+                last = e
+        raise last
+
+    async def _spl_worker(self, q: asyncio.Queue) -> None:
+        while True:
+            sig, seen_at = await q.get()
+            try:
+                await self._handle_spl(sig, seen_at)
+            except ConnectionLost:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log.debug("spl lookup failed for %s: %s", sig, e)
+
+    async def _handle_spl(self, sig: str, seen_at: float) -> None:
+        params = [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"}]
+        tx = None
+        for d in (0.0, 0.5, 1.0, 2.0, 4.0):
+            await asyncio.sleep(d)
+            tx = await self._lookup_call("getTransaction", params)
+            if tx:
+                break
+        if not tx:
+            return
+        msg = (tx.get("transaction") or {}).get("message") or {}
+        keys = [k.get("pubkey") if isinstance(k, dict) else k for k in msg.get("accountKeys") or []]
+        ixs = list(msg.get("instructions") or [])
+        for inner in ((tx.get("meta") or {}).get("innerInstructions") or []):
+            ixs.extend(inner.get("instructions") or [])
+        mints: dict[str, dict] = {m["mint"]: m for m in extract_mints(tx)}
+        for ix in ixs:                                   # Metaplex instruction: find the mint whose PDA is account 0
+            if ix.get("programId") != METAPLEX or not ix.get("accounts"):
+                continue
+            accts = ix["accounts"]
+            for cand in accts[1:4]:
+                try:
+                    if metaplex_pda(cand) == accts[0]:
+                        mints.setdefault(cand, {"mint": cand, "decimals": None, "program": None})
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+        if not mints:
+            return
+        reg = registry(self.cfg)
+        launchpad = next((k for k in keys if k in reg), None)
+        payer = fee_payer(tx)
+        for mint, m in mints.items():
+            meta = await self._metadata(mint, m.get("program"), lookup=True)
+            decimals = m.get("decimals") if m.get("decimals") is not None else meta.get("decimals")
+            if self.cfg.skip_nft_mints and decimals == 0:
+                continue
+            self.spl_seen += 1
+            self.status.detected += 1
+            prog = m.get("program") or meta.get("program")
+            await self.sink.on_deployment(Deployment(
+                chain=self.cfg.key, address=mint, tx_hash=sig, deployer=payer, stage=Stage.CONFIRMED,
+                block_number=tx.get("slot"), timestamp=tx.get("blockTime") or int(seen_at),
+                name=meta.get("name"), symbol=meta.get("symbol"), decimals=decimals, total_supply=meta.get("supply"),
+                is_token=True, source="factory" if launchpad else ("token-2022" if prog == "spl-token-2022" else "spl"),
+                factory=launchpad, confirm_note=CONFIRM_NOTE))
 
     async def _lp_worker(self, q: asyncio.Queue) -> None:
         while True:
@@ -323,11 +445,13 @@ class SolanaMonitor(BaseMonitor):
                             continue
                         sig = m.get("signature") or ""
                         self.status.last_update = time.time()
+                        bonk = str(m.get("pool") or "").lower() == "bonk"
                         await self.sink.on_deployment(Deployment(
                             chain=self.cfg.key, address=m["mint"], tx_hash=sig, deployer=m.get("traderPublicKey"),
                             stage=Stage.INCLUDED, timestamp=int(time.time()), name=(m.get("name") or None),
-                            symbol=(m.get("symbol") or None), decimals=6, is_token=True, source="pump.fun",
-                            factory=PUMP_PROGRAM, confirm_note="reported by PumpPortal, awaiting confirmation"))
+                            symbol=(m.get("symbol") or None), decimals=6, is_token=True,
+                            source="factory" if bonk else "pump.fun", factory=LAUNCHLAB_PROGRAM if bonk else PUMP_PROGRAM,
+                            confirm_note="reported by PumpPortal, awaiting confirmation"))
                 raise ConnectionLost("PumpPortal closed the connection")
             except asyncio.CancelledError:
                 raise
@@ -417,16 +541,20 @@ class SolanaMonitor(BaseMonitor):
             await asyncio.sleep(d)
         return None
 
-    async def _metadata(self, mint: str, program: Optional[str]) -> dict:
+    async def _metadata(self, mint: str, program: Optional[str], lookup: bool = False) -> dict:
         out: dict = {}
-        if self.http is None:
+        if self.http is None and not (lookup and self.lookup):
             return out
         try:
             pda = metaplex_pda(mint)
+            if lookup:
+                call = self._lookup_call
+            else:
+                call = self.http.request
             res = await asyncio.wait_for(asyncio.gather(
-                self.http.request("getAccountInfo", [pda, {"encoding": "base64", "commitment": "confirmed"}]),
-                self.http.request("getAccountInfo", [mint, {"encoding": "jsonParsed", "commitment": "confirmed"}]),
-                return_exceptions=True), timeout=2.0)
+                call("getAccountInfo", [pda, {"encoding": "base64", "commitment": "confirmed"}]),
+                call("getAccountInfo", [mint, {"encoding": "jsonParsed", "commitment": "confirmed"}]),
+                return_exceptions=True), timeout=4.0 if lookup else 2.0)
         except (asyncio.TimeoutError, Exception):  # noqa: BLE001
             return out
         mp, mi = res
@@ -443,6 +571,9 @@ class SolanaMonitor(BaseMonitor):
                 out["supply"] = format_supply(int(info.get("supply", "0")), info.get("decimals"))
             except (TypeError, ValueError):
                 pass
+            if info.get("decimals") is not None:
+                out["decimals"] = info.get("decimals")
+            out["program"] = (((mi["value"].get("data") or {}).get("program")) or None)
             for ext in info.get("extensions") or []:
                 if ext.get("extension") == "tokenMetadata":
                     st = ext.get("state") or {}

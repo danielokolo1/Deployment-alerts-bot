@@ -95,7 +95,7 @@ async def wait_dep(db, addr, stage=None, timeout=8.0):
 async def test_pump_launch_processed_then_confirmed():
     async with harness(watch=[("Frog King", "FROG")]) as (sol, pp, mon, disp, db, bot):
         mon.start()
-        await wait_for(lambda: mon.status.state == ChainState.ONLINE and len(sol.subs) == 2)
+        await wait_for(lambda: mon.status.state == ChainState.ONLINE and len(sol.subs) == 3)
         mint, user = Keypair().pubkey(), Keypair().pubkey()
         logs = ["Program 6EF8 invoke [1]", "Program log: Instruction: Create", "Program log: Instruction: InitializeMint2",
                 pump_event("Frog King", "FROG", mint, user)]
@@ -116,7 +116,7 @@ async def test_pump_launch_processed_then_confirmed():
 async def test_unrecognised_event_falls_back_to_get_transaction():
     async with harness() as (sol, pp, mon, disp, db, bot):
         mon.start()
-        await wait_for(lambda: len(sol.subs) == 2)
+        await wait_for(lambda: len(sol.subs) == 3)
         sol.txs["sig9"] = {"slot": 1002, "blockTime": int(time.time()),
                            "transaction": {"message": {"accountKeys": [{"pubkey": "Payer9"}], "instructions": [
                                {"program": "spl-token-2022", "parsed": {"type": "initializeMint", "info": {"mint": "Mint9", "decimals": 6}}}]}},
@@ -147,7 +147,7 @@ async def test_pumpportal_feed_and_dedupe_with_onchain():
     async with harness(pumpportal=True, watch=[("Portal Pup", "PUP")]) as (sol, pp, mon, disp, db, bot):
         mon.start()
         await asyncio.wait_for(pp.subscribed.wait(), 5)
-        await wait_for(lambda: len(sol.subs) == 2)
+        await wait_for(lambda: len(sol.subs) == 3)
         mint, user = Keypair().pubkey(), Keypair().pubkey()
         await pp.emit({"signature": "sigPP", "mint": str(mint), "traderPublicKey": str(user), "txType": "create",
                        "name": "Portal Pup", "symbol": "PUP"})

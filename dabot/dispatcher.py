@@ -30,6 +30,7 @@ from telegram.error import BadRequest, Forbidden, RetryAfter, TimedOut, NetworkE
 
 from .config import Config
 from .db import Database, norm_address
+from .launchpads import deployment_method
 from .fmt import chain_label, esc, fmt_time, format_deployment, short
 from .models import ActivityEvent, Deployment, Stage
 
@@ -109,18 +110,21 @@ def format_match(w: dict, dep: Deployment, cfg, tz: str, reason: Optional[str] =
     txl = cfg.explorer_tx(dep.tx_hash) if cfg else ""
     status = "✅ Confirmed" if dep.stage == Stage.CONFIRMED else "📦 In a block, awaiting confirmation"
     na = "<i>not available</i>"
+    method, lp = deployment_method(dep, cfg)
+    addr_label = "Mint Address" if cfg and cfg.type == "solana" else "Contract Address"
     lines = ["🚀 <b>NEW TOKEN DEPLOYMENT DETECTED</b>", "",
-             f"🎯 <b>Matching Reason:</b> {esc(reason or match_reason(w, dep) or '-')}", "",
-             f"<b>Watched Token Name:</b> {esc(w.get('name')) or na}",
-             f"<b>Watched Token Ticker:</b> {('$' + esc(w.get('symbol'))) if w.get('symbol') else na}",
-             f"<b>Detected Token Name:</b> {esc(dep.name) or na}",
-             f"<b>Detected Token Ticker:</b> {('$' + esc(dep.symbol)) if dep.symbol else na}", "",
+             f"<b>Token Name:</b> {esc(dep.name) or na}",
+             f"<b>Ticker:</b> {('$' + esc(dep.symbol)) if dep.symbol else na}",
              f"<b>Network:</b> {esc(chain_label(cfg, dep.chain))}",
-             f"<b>{'Token Mint Address' if cfg and cfg.type == 'solana' else 'Contract Address'}:</b> <code>{esc(dep.address)}</code>",
-             f"<b>Deployment Transaction:</b> <a href=\"{esc(txl)}\">{esc(short(dep.tx_hash, 8))}</a>",
-             f"<b>Deployer Wallet:</b> <code>{esc(dep.deployer or 'unknown')}</code>",
+             f"<b>Deployment Method:</b> {'🏭 Launchpad' if method == 'Launchpad' else '📜 Traditional'}",
+             f"<b>Launchpad Name:</b> {esc(lp) if lp else ('-' if method == 'Traditional' else na)}",
+             f"<b>{addr_label}:</b> <code>{esc(dep.address)}</code>",
+             f"<b>Deployer / Creator:</b> <code>{esc(dep.deployer or 'unknown')}</code>",
+             f"<b>Transaction:</b> <a href=\"{esc(txl)}\">{esc(short(dep.tx_hash, 8))}</a>",
              f"<b>Detection Time:</b> {fmt_time(dep.detected_at, tz)}",
-             f"<b>Status:</b> {status}"]
+             f"<b>Status:</b> {status}", "",
+             f"🎯 <b>Matching Reason:</b> {esc(reason or match_reason(w, dep) or '-')}",
+             f"<b>Watched:</b> {esc(w.get('name')) or na} / {('$' + esc(w.get('symbol'))) if w.get('symbol') else na}"]
     if not w.get("deployer") and not w.get("address"):
         lines.append("\n<i>Anyone can copy a name or ticker. Check the deployer before you buy. "
                      "Tap \"Only this deployer\" to ignore copies from now on.</i>")
@@ -242,6 +246,10 @@ class Dispatcher:
         return self.s(key) == "1"
 
     # ------------------------------------------------------------ sink API
+    def wants_lookups(self) -> bool:
+        """Monitors may skip RPC-costly lookups while nobody is watching anything."""
+        return bool(self._watch)
+
     def watched_addresses(self, chain: str) -> set[str]:
         return set(self._watch_addr.get(chain, set()))
 

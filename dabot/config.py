@@ -49,6 +49,9 @@ class ChainConfig:
     stall_timeout: Optional[float] = None
     workers: int = 8              # solana tx-resolution workers
     skip_nft_mints: bool = True   # solana
+    detect_spl_creations: bool = True   # solana: also catch ordinary SPL tokens (Metaplex metadata creation)
+    lookup_http: str = ""         # solana: HTTP RPC used for those lookups (default: the last `http` entry)
+    launchpads: dict = field(default_factory=dict)   # extra launchpads: {"Name" = ["factory address", ...]}
     enabled: bool = True
 
     @property

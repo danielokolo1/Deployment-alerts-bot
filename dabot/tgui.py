@@ -674,6 +674,58 @@ def share_summary(app: App, head: str) -> tuple[str]:
     return ("\n".join(lines),)
 
 
+async def cmd_check(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/check <address>: did the bot see this token, how was it created, and does it match the watchlist?"""
+    import asyncio
+    from .dispatcher import match_reason
+    app = app_of(ctx)
+    addr = (ctx.args or [""])[0].strip()
+    if not addr:
+        await update.effective_chat.send_message("Usage: /check <contract or mint address>")
+        return
+    tz = app.disp.s("timezone", "UTC")
+    deps = await app.db.get_deployment_by_address(addr)
+    watch = await app.db.list_watch()
+    if deps:
+        for dep in deps:
+            c = app.chain(dep.chain)
+            lines = ["🔎 <b>The bot saw this token</b>\n", format_deployment(dep, c, tz), "", "<b>Watchlist check:</b>"]
+            hits = [(w, match_reason(w, dep)) for w in watch]
+            hits = [(w, r) for w, r in hits if r]
+            if hits:
+                lines += [f"✅ matches <b>{esc(w['name'])}</b> (${esc(w['symbol'])}): {esc(r)}" for w, r in hits]
+                lines.append("<i>If no alert arrived: it was detected before this token was added, or alerts were off.</i>")
+            elif not dep.name and not dep.symbol:
+                lines.append("⚠️ Name and ticker could not be read from the chain yet, so it could not be matched.")
+            else:
+                lines.append("❌ No watchlist entry matches this name or ticker.")
+            await update.effective_chat.send_message("\n".join(lines)[:4000], parse_mode=ParseMode.HTML,
+                                                     disable_web_page_preview=True)
+        return
+    # not in the database: ask the EVM chains whether a contract exists at this address
+    found = []
+    if addr.startswith("0x") and len(addr) == 42:
+        for key, m in app.monitors.items():
+            rpc = getattr(m, "rpc", None)
+            if rpc is None or m.cfg.type != "evm":
+                continue
+            try:
+                code = await asyncio.wait_for(rpc.request("eth_getCode", [addr.lower(), "latest"]), 5)
+                if code and code not in ("0x", "0x0"):
+                    meta = await asyncio.wait_for(m.probe_metadata(addr.lower()), 8)
+                    found.append(f"• {esc(chain_label(m.cfg, key))}: {esc(meta.get('name') or '?')} "
+                                 f"(${esc(meta.get('symbol') or '?')})")
+            except Exception:  # noqa: BLE001
+                continue
+    text = "🔎 <b>The bot has not seen this token being created.</b>\n\n"
+    if found:
+        text += "It exists on:\n" + "\n".join(found) + "\n\n"
+    text += ("Common reasons: it was created before the bot was running or updated, the chain monitor was "
+             "offline at that moment (see /status), or the token was created without minting its supply. "
+             "Please send this result to support so the detector can be improved.")
+    await update.effective_chat.send_message(text, parse_mode=ParseMode.HTML)
+
+
 async def cmd_addlaunchpad(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     start_flow(ctx, "lp_add", LP_STEPS)
     await flow_prompt(update, ctx, app_of(ctx))
@@ -685,7 +737,8 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "alerts you only when one matches your watchlist. Nothing else is sent.\n\n"
         "<b>Commands</b>\n/menu: main menu\n/corewatch · /bscwatch · /ethwatch · /solwatch · /rhwatch: watch a token on that chain\n"
         "/mywatchlist: my watchlist\n/addtoken: add a token (choose the chain)\n"
-        "/share @user: also send your alerts to that person · /unshare @user\n/launchpads: upcoming launchpads\n/addlaunchpad: add a launchpad\n"
+        "/share @user: add a person to the team · /unshare @user\n"
+        "/check &lt;address&gt;: did the bot see this token, and does it match the watchlist?\n/launchpads: upcoming launchpads\n/addlaunchpad: add a launchpad\n"
         "/chains: supported blockchains\n/settings: settings\n/status: monitoring status\n/cancel: cancel the current step\n\n"
         "<b>Alert stages</b>\n(Pending mempool transactions are never reported as deployments.)\n"
         "📦 In block: included in a block, not yet confirmed\n✅ Confirmed: passed the chain's confirmation rule\n"
@@ -892,6 +945,7 @@ def register(application: Application) -> None:
     for cmd, chain in WATCH_COMMANDS.items():
         application.add_handler(CommandHandler(cmd, cmd_chainwatch(chain)))
     application.add_handler(CommandHandler("share", cmd_share))
+    application.add_handler(CommandHandler("check", cmd_check))
     application.add_handler(CommandHandler("unshare", cmd_unshare))
     application.add_handler(CommandHandler("launchpads", cmd_screen("lp")))
     application.add_handler(CommandHandler("chains", cmd_screen("chains")))
@@ -911,7 +965,7 @@ BOT_COMMANDS = [
     BotCommand("corewatch", "Watch a Core Chain token"), BotCommand("bscwatch", "Watch a BSC / BEP20 token"),
     BotCommand("ethwatch", "Watch an Ethereum token"), BotCommand("solwatch", "Watch a Solana token"),
     BotCommand("rhwatch", "Watch a Robinhood Chain token"),
-    BotCommand("mywatchlist", "My Watchlist"), BotCommand("addtoken", "Add Token to Watchlist (any chain)"),
+    BotCommand("mywatchlist", "My Watchlist"), BotCommand("check", "Check a token address"), BotCommand("addtoken", "Add Token to Watchlist (any chain)"),
     BotCommand("launchpads", "Upcoming launchpads"), BotCommand("addlaunchpad", "Add a launchpad"),
     BotCommand("chains", "Supported blockchains"), BotCommand("settings", "Settings"),
     BotCommand("status", "Monitoring status"), BotCommand("help", "Help"), BotCommand("cancel", "Cancel current step"),

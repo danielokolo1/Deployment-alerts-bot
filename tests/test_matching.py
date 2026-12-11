@@ -79,8 +79,8 @@ async def test_end_to_end_on_every_chain(tmp_path):
             assert "Matching Reason:</b> Ticker match" in got[1]
             assert "Name match + Ticker match" in got[2]
             for t in got:
-                for part in ("Watched Token Name:</b> Baby Peppin", "Watched Token Ticker:</b> $PEPPIN", "Detected Token Name",
-                             "Detected Token Ticker", "Network:", "Deployment Transaction", "Deployer Wallet", "Detection Time"):
+                for part in ("Watched:</b> Baby Peppin / $PEPPIN", "Token Name:", "Ticker:", "Network:", "Deployment Method",
+                             "Transaction:", "Deployer / Creator", "Detection Time"):
                     assert part in t, part
         assert n == 15
         # the same deployment again (e.g. confirmation) is not alerted twice

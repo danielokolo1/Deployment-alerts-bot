@@ -78,7 +78,7 @@ async def test_four_chain_commands_monitor_only_their_chain(tmp_path):
         nets = [s["text"] for s in bot.sent]
         for label in ("Core Chain", "BNB Smart Chain", "Ethereum", "Solana"):
             assert sum(label in t for t in nets) >= 1
-        assert "Token Mint Address" in nets[3] and "Contract Address" in nets[0]
+        assert "Mint Address" in nets[3] and "Contract Address" in nets[0]
 
         # a chain without a watch (Robinhood) is ignored even with same name/ticker
         await app.disp.on_deployment(d("robinhood", "0x" + "09" * 20, "Moon Cat", "MCAT"))

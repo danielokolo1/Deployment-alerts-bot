@@ -281,3 +281,20 @@ async def test_alert_message_is_valid_html():
                        timestamp=int(time.time()), name="N<i>", symbol="S&", is_token=True, source="pump.fun",
                        confirm_note="note <x>")
         check_html(format_deployment(d, cfg.chains["solana"], "Africa/Lagos"))
+
+
+async def test_check_command(env):
+    app, ctx, log, bot = env
+    await app.db.add_watch("Baby Peppin", "PEPPIN", "any", None, user_id=42)
+    await app.disp.reload_watch()
+    await app.db.upsert_deployment(Deployment(chain="bsc", address="0x" + "7" * 36 + "8888", tx_hash="0x" + "2" * 64,
+                                              deployer="0x" + "3" * 40, stage=Stage.INCLUDED, name="Baby Peppin",
+                                              symbol="BP", is_token=True, source="factory",
+                                              factory="0xe2ce6ab80874fa9fa2aae65d277dd6b8e65c9de0"))
+    c = SimpleNamespace(**vars(ctx), args=["0x" + "7" * 36 + "8888"])
+    await tgui.cmd_check(upd(log), c)
+    t = log[-1][1]
+    assert "saw this token" in t and "Launchpad · Flap" in t and "Name match" in t
+    c = SimpleNamespace(**vars(ctx), args=["0x" + "9" * 40])
+    await tgui.cmd_check(upd(log), c)
+    assert "has not seen" in log[-1][1]
