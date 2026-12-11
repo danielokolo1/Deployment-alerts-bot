@@ -896,6 +896,7 @@ BOT_COMMANDS = [
     BotCommand("menu", "Main menu"),
     BotCommand("corewatch", "Watch a Core Chain token"), BotCommand("bscwatch", "Watch a BSC / BEP20 token"),
     BotCommand("ethwatch", "Watch an Ethereum token"), BotCommand("solwatch", "Watch a Solana token"),
+    BotCommand("rhwatch", "Watch a Robinhood Chain token"),
     BotCommand("mywatchlist", "My Watchlist"), BotCommand("addtoken", "Add Token to Watchlist (any chain)"),
     BotCommand("launchpads", "Upcoming launchpads"), BotCommand("addlaunchpad", "Add a launchpad"),
     BotCommand("chains", "Supported blockchains"), BotCommand("settings", "Settings"),
