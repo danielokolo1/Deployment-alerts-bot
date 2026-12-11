@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # One-line installer / updater for the Multi-Chain Deployment Alert Bot.
-#   curl -fsSL https://raw.githubusercontent.com/dnwabeze/deploy-alert-bot/main/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/danielokolo1/Deployment-alerts-bot/main/install.sh | sudo bash
 # Re-running it updates the bot and keeps your saved keys.
 # It only touches /opt/deploy-alert-bot and its own Docker container ("deploy-alert-bot").
 set -euo pipefail
 
-REPO="https://github.com/dnwabeze/deploy-alert-bot.git"
+REPO="https://github.com/danielokolo1/Deployment-alerts-bot.git"
 DIR="/opt/deploy-alert-bot"
 
 say()  { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }

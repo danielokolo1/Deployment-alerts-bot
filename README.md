@@ -48,7 +48,7 @@ WebSocket subscriptions, so it uses almost no requests per block.
 Open your server's web console (Vultr: your server → **View Console**, log in as `root`) and paste:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dnwabeze/deploy-alert-bot/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/danielokolo1/Deployment-alerts-bot/main/install.sh | sudo bash
 ```
 
 It installs Docker if needed, asks for your Telegram token, your Telegram user id, your Helius key and
