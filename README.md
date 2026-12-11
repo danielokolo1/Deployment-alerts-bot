@@ -13,7 +13,7 @@ expected latency per chain.
 * ➕ **Add Token to Watchlist**: send a token name and ticker. Monitoring starts immediately on all
   chains. Each Telegram user has their own list, stored in the database (survives restarts).
 * 🚀 **Watchlist deployment alerts only**: random deployments are never sent. An alert is sent when a
-  new deployment has the same ticker **and** a matching name, and only to the user who added it, once
+  new deployment has a matching name **or** the same ticker (alerted once), only to the user who added it, once
   per deployment. Mempool (pending) transactions are never reported as deployments.
   Alert: token name, ticker, network, contract address, deployment tx link, deployer, time detected.
 * 🎯 **Stricter matching**: lock an entry to a chain or a deployer wallet (or tap "👤 Only this deployer"

@@ -5,9 +5,9 @@ Watchlist-only mode: every chain monitor still detects every new token deploymen
 a deployment matches a token that a user added to their own watchlist, and only to that
 user. Random deployments are never broadcast.
 
-* Matching: ticker must be equal (case-insensitive, "$" ignored) AND the name must match
-  (normalised; equal, or one contains the other). Optional per-entry filters: chain and
-  deployer wallet. Pending (mempool) transactions are never reported as deployments.
+* Matching uses OR logic: the ticker matches (case-insensitive, "$" and spaces ignored) OR the
+  name matches (normalised; equal, or the longer one contains a 5+ character watched name), OR a
+  saved contract / mint address is equal. Optional per-entry filters: chain and deployer wallet. Pending (mempool) transactions are never reported as deployments.
 * Each (watch entry, deployment) pair is alerted at most once, recorded in the database,
   so restarts never repeat an alert.
 * Rate-limited send queue: alerts first, other notices next.
@@ -67,54 +67,62 @@ def norm_name(s: Optional[str]) -> str:
     return re.sub(r"[^0-9a-z]", "", (s or "").lower())
 
 
-def names_match(watch_name: str, dep_name: Optional[str]) -> bool:
+def names_match(watch_name: Optional[str], dep_name: Optional[str]) -> bool:
+    """Case/space/punctuation-insensitive. Equal names match, and so does a deployed name that contains
+    the whole watched name (e.g. watched "Baby Peppin" matches "Baby Peppin Inu") if that has 5+ characters."""
     a, b = norm_name(watch_name), norm_name(dep_name)
     if not a or not b:
         return False
-    if a == b:
-        return True
-    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
-    return len(shorter) >= 3 and shorter in longer
+    return a == b or (len(a) >= 5 and a in b)
 
 
 def _addr(a: Optional[str]) -> str:
     return (a or "").strip().lower() if (a or "").startswith("0x") else (a or "").strip()
 
 
-def watch_matches(w: dict, dep: Deployment) -> bool:
+def match_reason(w: dict, dep: Deployment) -> Optional[str]:
+    """Why this deployment matches the watch entry, or None. Name OR ticker is enough."""
     if w.get("chain") not in (None, "", "any") and w["chain"] != dep.chain:
-        return False
+        return None
     if w.get("address") and _addr(w["address"]) == _addr(dep.address):
-        return True   # exact contract / mint address: the most reliable identifier
-    if norm_symbol(w["symbol"]) != norm_symbol(dep.symbol) or not norm_symbol(dep.symbol):
-        return False
-    if not names_match(w["name"], dep.name):
-        return False
-    if w.get("chain") not in (None, "", "any") and w["chain"] != dep.chain:
-        return False
+        return "Contract address match"
     if w.get("deployer"):
         wd = w["deployer"].lower() if w["deployer"].startswith("0x") else w["deployer"]
         if wd not in {dep.deployer, (dep.deployer or "").lower()}:
-            return False
-    return True
+            return None
+    by_ticker = bool(norm_symbol(dep.symbol)) and norm_symbol(w.get("symbol")) == norm_symbol(dep.symbol)
+    by_name = names_match(w.get("name"), dep.name)
+    if by_name and by_ticker:
+        return "Name match + Ticker match"
+    if by_name:
+        return "Name match"
+    if by_ticker:
+        return "Ticker match"
+    return None
 
 
-def format_match(w: dict, dep: Deployment, cfg, tz: str) -> str:
+def watch_matches(w: dict, dep: Deployment) -> bool:
+    return match_reason(w, dep) is not None
+
+
+def format_match(w: dict, dep: Deployment, cfg, tz: str, reason: Optional[str] = None) -> str:
     txl = cfg.explorer_tx(dep.tx_hash) if cfg else ""
     status = "✅ Confirmed" if dep.stage == Stage.CONFIRMED else "📦 In a block, awaiting confirmation"
+    na = "<i>not available</i>"
     lines = ["🚀 <b>NEW TOKEN DEPLOYMENT DETECTED</b>", "",
-             f"<b>Token Name:</b> {esc(dep.name or w['name'])}",
-             f"<b>Ticker:</b> ${esc(dep.symbol or w['symbol'])}",
+             f"🎯 <b>Matching Reason:</b> {esc(reason or match_reason(w, dep) or '-')}", "",
+             f"<b>Watched Token Name:</b> {esc(w.get('name')) or na}",
+             f"<b>Watched Token Ticker:</b> {('$' + esc(w.get('symbol'))) if w.get('symbol') else na}",
+             f"<b>Detected Token Name:</b> {esc(dep.name) or na}",
+             f"<b>Detected Token Ticker:</b> {('$' + esc(dep.symbol)) if dep.symbol else na}", "",
              f"<b>Network:</b> {esc(chain_label(cfg, dep.chain))}",
              f"<b>{'Token Mint Address' if cfg and cfg.type == 'solana' else 'Contract Address'}:</b> <code>{esc(dep.address)}</code>",
              f"<b>Deployment Transaction:</b> <a href=\"{esc(txl)}\">{esc(short(dep.tx_hash, 8))}</a>",
-             f"<b>Deployer:</b> <code>{esc(dep.deployer or 'unknown')}</code>",
-             f"<b>Time Detected:</b> {fmt_time(dep.detected_at, tz)}",
-             f"<b>Status:</b> {status}",
-             "",
-             f"🎯 Matches your watchlist: <b>{esc(w['name'])}</b> (${esc(w['symbol'])})"]
+             f"<b>Deployer Wallet:</b> <code>{esc(dep.deployer or 'unknown')}</code>",
+             f"<b>Detection Time:</b> {fmt_time(dep.detected_at, tz)}",
+             f"<b>Status:</b> {status}"]
     if not w.get("deployer") and not w.get("address"):
-        lines.append("<i>Anyone can copy a name and ticker. Check the deployer before you buy. "
+        lines.append("\n<i>Anyone can copy a name or ticker. Check the deployer before you buy. "
                      "Tap \"Only this deployer\" to ignore copies from now on.</i>")
     return "\n".join(lines)
 
@@ -279,14 +287,10 @@ class Dispatcher:
         if not self.on("alerts_enabled"):
             return 0
         sent = 0
-        if only:
-            candidates = [only]
-        else:
-            candidates = list(self._watch_by_address.get(_addr(dep.address), []))
-            if dep.symbol and dep.name:
-                candidates += self._watch_by_symbol.get(norm_symbol(dep.symbol), [])
+        candidates = [only] if only else self._watch
         for w in candidates:
-            if not watch_matches(w, dep):
+            reason = match_reason(w, dep)
+            if reason is None:
                 continue
             key = (w["id"], dep.id)
             if key in self._matched:
@@ -295,7 +299,7 @@ class Dispatcher:
             if not await self.db.add_watch_hit(w["id"], dep.id, w.get("user_id")):
                 continue  # already alerted before (e.g. before a restart)
             ccfg = self.cfg.chains.get(dep.chain)
-            text = format_match(w, dep, ccfg, self.s("timezone", "UTC"))
+            text = format_match(w, dep, ccfg, self.s("timezone", "UTC"), reason)
             kb = match_markup(w, dep, ccfg)
             for chat in self.chats_for(w):
                 self._q_new.append(Outgoing(chat, text, kb))

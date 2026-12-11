@@ -269,7 +269,7 @@ async def screen_watch_item(app: App, wid: int) -> tuple[str, KB]:
             f"<b>Watching on:</b> {esc(watch_scope(app, w))}\n"
             f"<b>Deployer wallet:</b> {('<code>' + esc(w['deployer']) + '</code>') if w.get('deployer') else '<i>any (not locked)</i>'}\n"
             f"<b>Contract:</b> {('<code>' + esc(w['address']) + '</code>') if w.get('address') else '<i>not deployed / not set</i>'}\n\n"
-            "<i>A deployment matches when its ticker is the same and its name matches. "
+            "<i>A deployment matches when its name OR its ticker matches (alerted once). "
             "Lock a chain or deployer wallet to make matching stricter.</i>")
     rows = [[B("✏️ Name", callback_data=f"w:e:{wid}:name"), B("✏️ Ticker", callback_data=f"w:e:{wid}:symbol")],
             [B("⛓️ Chain", callback_data=f"w:e:{wid}:chain"), B("👤 Deployer", callback_data=f"w:e:{wid}:deployer")],

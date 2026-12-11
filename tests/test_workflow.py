@@ -63,8 +63,7 @@ async def test_full_watchlist_workflow(tmp_path):
 
         # 2) unrelated deployments are rejected
         await app.disp.on_deployment(dep("01", "Random Dog", "RDOG"))
-        await app.disp.on_deployment(dep("02", "Totally Different", "RHC"))     # same ticker, wrong name
-        await app.disp.on_deployment(dep("03", "Robin Hood Coin", "RHX"))       # right name, wrong ticker
+        await app.disp.on_deployment(dep("02", "Totally Different", "RHX"))     # neither name nor ticker
         await app.disp.on_deployment(dep("04", "Robin Hood Coin", "RHC", stage=Stage.PENDING))  # mempool only
         await settle()
         assert bot.sent == []
@@ -77,6 +76,10 @@ async def test_full_watchlist_workflow(tmp_path):
         assert "NEW TOKEN DEPLOYMENT DETECTED" in t and "0x" + "05" * 20 in t and DEPLOYER in t
         # the pending one that later lands in a block also alerts (now it is a real deployment)
         await app.disp.on_deployment(dep("04", "Robin Hood Coin", "RHC", stage=Stage.INCLUDED))
+        await settle()
+        assert len(bot.sent) == 2
+        # name-only and ticker-only matches alert too (OR rule); the counts below account for them
+        await app.disp.on_deployment(dep("02", "Totally Different", "RHX", stage=Stage.CONFIRMED))  # still neither
         await settle()
         assert len(bot.sent) == 2
         # confirmation of an already-alerted deployment does not alert again

@@ -106,8 +106,9 @@ async def test_direct_deploy_pending_included_confirmed(mode):
         await wait_for(lambda: len(bot.sent) == 1)
         t = bot.sent[0]["text"]
         assert bot.sent[0]["chat_id"] == 42
-        for part in ("NEW TOKEN DEPLOYMENT DETECTED", "Token Name:</b> Moon Token", "Ticker:</b> $MOON", "BNB Smart Chain",
-                     addr, "Deployment Transaction", DEPLOYER, "Time Detected", "In a block"):
+        for part in ("NEW TOKEN DEPLOYMENT DETECTED", "Detected Token Name:</b> Moon Token", "Detected Token Ticker:</b> $MOON",
+                     "BNB Smart Chain", addr, "Deployment Transaction", DEPLOYER, "Detection Time", "In a block",
+                     "Name match + Ticker match"):
             assert part in t, part
         for _ in range(3):
             await chain.mine([])
@@ -216,9 +217,9 @@ async def test_random_deployments_never_alert():
         mon.start()
         await wait_for(lambda: mon.status.state == ChainState.ONLINE)
         await wait_for(lambda: len(chain.subs) >= 2)
-        for i, tok in enumerate((("Random Dog", "RDOG", 18, 10 ** 20), ("Else Coin", "ELS", 18, 1), ("Wrong Name", "ELSE", 18, 1))):
+        for i, tok in enumerate((("Random Dog", "RDOG", 18, 10 ** 20), ("Else Coin", "ELS", 18, 1), ("Wrong Name", "ELSX", 18, 1))):
             tx, addr, logs = deploy(chain, 20 + i, "0x" + f"{i + 1:02x}" * 32, tok)
             await chain.mine([tx], logs)
             await wait_stage(db, addr, Stage.INCLUDED)
         await asyncio.sleep(0.3)
-        assert bot.sent == [], "only tokens on a watchlist may alert (ticker AND name must match)"
+        assert bot.sent == [], "only tokens matching a watchlist name or ticker may alert"
