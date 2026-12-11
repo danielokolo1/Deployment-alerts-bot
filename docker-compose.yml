@@ -1,0 +1,12 @@
+services:
+  bot:
+    build: .
+    container_name: deploy-alert-bot
+    restart: always
+    env_file: .env
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - ./data:/app/data
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }

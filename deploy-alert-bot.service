@@ -1,0 +1,15 @@
+# Alternative to Docker: systemd service. Copy to /etc/systemd/system/ and adjust paths.
+[Unit]
+Description=Multi-chain deployment alert Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/deploy-alert-bot
+ExecStart=/opt/deploy-alert-bot/.venv/bin/python -m dabot.main config.toml
+Restart=always
+RestartSec=3
+User=botuser
+
+[Install]
+WantedBy=multi-user.target

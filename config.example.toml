@@ -1,0 +1,113 @@
+# Copy to config.toml. Values like ${NAME} are read from the environment / .env file,
+# so API keys never need to be written in this file. Empty entries are ignored,
+# and endpoints are tried in order (first = preferred, the rest = failover).
+
+[telegram]
+token = "${TELEGRAM_BOT_TOKEN}"
+admin_ids = "${TELEGRAM_ADMIN_IDS}"        # comma-separated Telegram user ids allowed to use the bot
+alert_chat_ids = "${TELEGRAM_ALERT_CHAT_IDS}"  # optional extra group/channel ids that also get alerts
+
+[database]
+path = "data/bot.db"
+
+[logging]
+level = "INFO"
+
+# ---------------------------------------------------------------------------
+# Chains. To add a new EVM chain later, copy one block and change the values.
+# confirm = "depth:N" (N blocks deep) | "tag:finalized" | "tag:safe" | "commitment:confirmed" (Solana)
+# mode    = EVM: "lean" (free-tier friendly, new TOKENS) | "full" (every contract, heavy request use)
+#           Solana: "launchpads" (free-tier friendly, pump.fun launches) | "all_mints" (every mint, paid plan)
+# ---------------------------------------------------------------------------
+
+[chains.bsc]
+type = "evm"
+name = "BNB Smart Chain"
+short = "BSC"
+chain_id = 56
+native = "BNB"
+wss = ["${BSC_WSS_URL}", "wss://bsc-rpc.publicnode.com"]
+http = ["${BSC_HTTP_URL}", "https://bsc-dataseed.bnbchain.org"]
+explorer = "https://bscscan.com"
+mode = "lean"
+block_time = 0.45
+confirm = "tag:finalized"
+pending = true
+detect_factory_tokens = true
+trace_internal_creates = false
+max_catchup_blocks = 400
+poll_interval = 0.4
+
+[chains.solana]
+type = "solana"
+name = "Solana"
+short = "SOL"
+native = "SOL"
+# Helius Free first, public Solana endpoint as automatic backup. List the WSS and HTTP URLs
+# in the same order: wss[i] is paired with http[i].
+wss = ["${SOLANA_WSS_URL}", "wss://api.mainnet-beta.solana.com"]
+http = ["${SOLANA_HTTP_URL}", "https://api.mainnet-beta.solana.com"]
+explorer = "https://solscan.io"
+mode = "launchpads"
+# Optional free extra source for pump.fun launches (leave empty to disable)
+pumpportal = "wss://pumpportal.fun/api/data"
+block_time = 0.4
+confirm = "commitment:confirmed"
+workers = 8
+skip_nft_mints = true
+stall_timeout = 60
+
+[chains.ethereum]
+type = "evm"
+name = "Ethereum"
+short = "ETH"
+chain_id = 1
+native = "ETH"
+wss = ["${ETH_WSS_URL}", "wss://ethereum-rpc.publicnode.com"]
+http = ["${ETH_HTTP_URL}", "https://ethereum-rpc.publicnode.com"]
+explorer = "https://etherscan.io"
+mode = "lean"
+block_time = 12
+confirm = "depth:2"
+pending = false              # full pending-tx streams burn free-tier credits fast; enable on a paid plan
+detect_factory_tokens = true
+trace_internal_creates = false
+max_catchup_blocks = 50
+poll_interval = 2
+
+[chains.robinhood]
+type = "evm"
+name = "Robinhood Chain"
+short = "RH"
+chain_id = 4663
+native = "ETH"
+# Official RPC is HTTP-only and rate limited. Add a provider WSS URL
+# (Alchemy / QuickNode / Dwellir / Chainstack) via ROBINHOOD_WSS_URL for best latency.
+wss = ["${ROBINHOOD_WSS_URL}"]
+http = ["${ROBINHOOD_HTTP_URL}", "https://rpc.mainnet.chain.robinhood.com"]
+explorer = "https://robinhoodchain.blockscout.com"
+mode = "lean"
+block_time = 0.25
+confirm = "tag:safe"
+pending = false              # Arbitrum Orbit: no public mempool
+detect_factory_tokens = true
+max_catchup_blocks = 2000
+poll_interval = 1.0
+stall_timeout = 120          # L2 blocks are only produced when there are transactions
+
+[chains.core]
+type = "evm"
+name = "Core Chain"
+short = "CORE"
+chain_id = 1116
+native = "CORE"
+wss = ["${CORE_WSS_URL}", "wss://ws.coredao.org", "wss://core.drpc.org"]
+http = ["${CORE_HTTP_URL}", "https://rpc.coredao.org", "https://core.drpc.org"]
+explorer = "https://scan.coredao.org"
+mode = "lean"
+block_time = 3
+confirm = "depth:6"
+pending = true
+detect_factory_tokens = true
+max_catchup_blocks = 200
+poll_interval = 1
