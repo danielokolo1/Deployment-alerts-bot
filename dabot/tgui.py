@@ -811,7 +811,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     note = "Already in your watchlist."
                 else:
                     await app.db.add_watch(dep.name or "Unknown", (dep.symbol or "?").upper(), dep.chain, dep.address,
-                                           user_id=uid, deployer=dep.deployer)
+                                           user_id=uid)
                     await app.disp.reload_watch()
                     note = "👀 Added to your watchlist."
         elif parts[0] == "wt":
@@ -820,9 +820,8 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             w = await app.db.get_watch(wid)
             if dep and w and owns(w, uid):
                 await app.db.update_watch(wid, "address", dep.address)
-                await app.db.update_watch(wid, "chain", dep.chain)
                 await app.disp.reload_watch()
-                note = "📍 Now tracking this contract's activity."
+                note = "📍 Now tracking this contract's activity. New deployments with this name/ticker still alert."
         elif parts[0] == "wd":
             wid, dep_id = int(parts[1]), int(parts[2])
             dep = await app.db.get_deployment(dep_id)

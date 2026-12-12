@@ -37,6 +37,7 @@ class MockEvm:
         self.support_pending = True
         self.calls: list[str] = []
         self.historical_state = True          # False: eth_getCode at an older block fails (pruned node)
+        self.mute_logs = False                # True: log notifications are lost (flaky public WebSocket)
         self._mk_block([])
 
     # ---- chain building
@@ -62,7 +63,7 @@ class MockEvm:
             if tx.get("_creates"):
                 self.code[tx["_creates"]] = n
         await self._notify("newHeads", {"number": blk["number"], "hash": blk["hash"], "timestamp": blk["timestamp"]})
-        for lg in logs or []:
+        for lg in logs or [] if not self.mute_logs else []:
             await self._notify("logs", lg)
         return blk
 
@@ -245,6 +246,7 @@ class MockSolana:
         self.n = 0
         self.txs: dict[str, dict] = {}
         self.accounts: dict[str, dict] = {}
+        self.sig_log: list[tuple[str, str]] = []     # (address, signature), oldest first
         self.conns: set = set()
         self.server = None
 
@@ -255,6 +257,14 @@ class MockSolana:
             return self.txs.get(params[0])
         if method == "getAccountInfo":
             return {"value": self.accounts.get(params[0])}
+        if method == "getSignaturesForAddress":
+            addr, opts = params[0], (params[1] if len(params) > 1 else {})
+            sigs = [sg for a, sg in reversed(self.sig_log) if a == addr]
+            if opts.get("before") in sigs:
+                sigs = sigs[sigs.index(opts["before"]) + 1:]
+            if opts.get("until") in sigs:
+                sigs = sigs[:sigs.index(opts["until"])]
+            return [{"signature": sg, "err": None, "slot": 1000} for sg in sigs[:opts.get("limit", 1000)]]
         raise ValueError(method)
 
     async def _ws(self, ws):

@@ -140,6 +140,10 @@ class SolanaMonitor(BaseMonitor):
         self.lookup: Optional[HttpJsonRpc] = None
         self._lookup_times: list[float] = []
         self.spl_seen = 0
+        self.sweep_every = 15.0                  # seconds between pump.fun replay sweeps
+        self._pump_cursor: Optional[str] = None  # newest pump.fun creation signature already checked
+        self._pump_cursor_loaded = False
+        self.replayed = 0
 
     def start(self) -> None:
         super().start()
@@ -299,6 +303,7 @@ class SolanaMonitor(BaseMonitor):
                 tg.create_task(self._watchdog(ws))
                 tg.create_task(self._watch_sync(ws))
                 tg.create_task(self._drop_ticker())
+                tg.create_task(self._pump_sweeper())
         finally:
             if self.lookup:
                 await self.lookup.close()
@@ -423,6 +428,86 @@ class SolanaMonitor(BaseMonitor):
                         await self.sink.on_deployment(Deployment(
                             chain=self.cfg.key, address=fast["mint"], tx_hash=sig, deployer=fast["user"],
                             stage=Stage.DROPPED, confirm_note="never reached confirmed commitment (dropped fork)"))
+
+    # ------------------------------------------------ replay of missed pump.fun creations
+    async def _pump_sweeper(self) -> None:
+        """Safety net for the live stream: WebSocket notifications can be lost (reconnects, dropped
+        subscriptions, restarts). Every pump.fun creation transaction mentions the mint-authority account,
+        so listing that account's signatures since the last check finds every creation that the live
+        stream missed; those are fetched and alerted. The position is saved, so restarts replay too."""
+        while True:
+            try:
+                await self._sweep_pump()
+            except ConnectionLost:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log.warning("pump.fun replay sweep failed: %s (will retry)", e)
+            await asyncio.sleep(self.sweep_every)
+
+    async def _sweep_pump(self, max_pages: int = 3, max_replay: int = 400) -> None:
+        if self.http is None:
+            return
+        if not self._pump_cursor_loaded:
+            self._pump_cursor = (await self.db.get_settings()).get("cursor_solana_pump") or None
+            self._pump_cursor_loaded = True
+        until, before, newest, missed = self._pump_cursor, None, None, []
+        for _ in range(max_pages):
+            opts: dict = {"limit": 1000, "commitment": "confirmed"}
+            if until:
+                opts["until"] = until
+            if before:
+                opts["before"] = before
+            res = await self.http.request("getSignaturesForAddress", [PUMP_MINT_AUTHORITY, opts]) or []
+            if not res:
+                break
+            newest = newest or res[0].get("signature")
+            for r in res:
+                sig = r.get("signature")
+                if sig and r.get("err") is None and sig not in self.confirmed_sigs and sig not in self.pending_sigs:
+                    missed.append(sig)
+            if not until or len(res) < 1000:
+                break                     # very first start: just remember where we are
+            before = res[-1].get("signature")
+        if not until:
+            missed = []
+        for sig in list(reversed(missed))[-max_replay:]:     # oldest first, newest kept if capped
+            await self._replay_pump_sig(sig)
+        if newest and newest != self._pump_cursor:
+            self._pump_cursor = newest
+            await self.db.set_setting("cursor_solana_pump", newest)
+
+    async def _replay_pump_sig(self, sig: str) -> None:
+        if self.http is None or sig in self.confirmed_sigs:
+            return
+        params = [sig, {"encoding": "json", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"}]
+        tx = None
+        for _ in range(3):
+            try:
+                tx = await self.http.request("getTransaction", params)
+                break
+            except RpcError as e:
+                if e.code == 429:
+                    await asyncio.sleep(1.0)
+                    continue
+                raise
+        if not tx:
+            return
+        self.confirmed_sigs.add(sig)
+        fast = None
+        for line in ((tx.get("meta") or {}).get("logMessages") or []):
+            if line.startswith("Program data: "):
+                fast = decode_pump_create(line[len("Program data: "):])
+                if fast:
+                    break
+        if not fast:
+            return
+        self.replayed += 1
+        self.status.detected += 1
+        await self.sink.on_deployment(Deployment(
+            chain=self.cfg.key, address=fast["mint"], tx_hash=sig, deployer=fast["user"], stage=Stage.CONFIRMED,
+            block_number=tx.get("slot"), timestamp=tx.get("blockTime") or int(time.time()), name=fast["name"],
+            symbol=fast["symbol"], decimals=6, is_token=True, source="pump.fun", factory=PUMP_PROGRAM,
+            confirm_note=CONFIRM_NOTE + " · recovered by replay"))
 
     # ------------------------------------------------------- PumpPortal feed
     async def _pumpportal_forever(self) -> None:

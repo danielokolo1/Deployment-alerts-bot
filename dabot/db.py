@@ -390,6 +390,11 @@ class Database:
         return (await self._one("SELECT COUNT(*) FROM launchpads"))[0]
 
     # ---------------------------------------------------------------- settings
+    async def clear_watch_deployer_locks(self) -> int:
+        rows = await self._all("SELECT id FROM watch_tokens WHERE deployer IS NOT NULL AND deployer != ''")
+        await self._exec("UPDATE watch_tokens SET deployer=NULL WHERE deployer IS NOT NULL")
+        return len(rows)
+
     async def get_settings(self) -> dict[str, str]:
         return {r[0]: r[1] for r in await self._all("SELECT key, value FROM settings")}
 

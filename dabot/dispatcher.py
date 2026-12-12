@@ -125,9 +125,8 @@ def format_match(w: dict, dep: Deployment, cfg, tz: str, reason: Optional[str] =
              f"<b>Status:</b> {status}", "",
              f"🎯 <b>Matching Reason:</b> {esc(reason or match_reason(w, dep) or '-')}",
              f"<b>Watched:</b> {esc(w.get('name')) or na} / {('$' + esc(w.get('symbol'))) if w.get('symbol') else na}"]
-    if not w.get("deployer") and not w.get("address"):
-        lines.append("\n<i>Anyone can copy a name or ticker. Check the deployer before you buy. "
-                     "Tap \"Only this deployer\" to ignore copies from now on.</i>")
+    lines.append("\n<i>Every new deployment with this name or ticker is alerted. Anyone can copy a name or "
+                 "ticker, so check the deployer before you buy.</i>")
     return "\n".join(lines)
 
 
@@ -138,8 +137,6 @@ def match_markup(w: dict, dep: Deployment, cfg) -> InlineKeyboardMarkup:
                      InlineKeyboardButton("🧾 Transaction", url=cfg.explorer_tx(dep.tx_hash))])
     rows.append([InlineKeyboardButton("📋 Copy address", copy_text=CopyTextButton(dep.address[:256]))])
     extra = []
-    if not w.get("deployer") and dep.deployer:
-        extra.append(InlineKeyboardButton("👤 Only this deployer", callback_data=f"wd:{w['id']}:{dep.id}"))
     if not w.get("address"):
         extra.append(InlineKeyboardButton("📍 Track activity", callback_data=f"wt:{w['id']}:{dep.id}"))
     if extra:
@@ -187,6 +184,14 @@ class Dispatcher:
     # ---------------------------------------------------------------- setup
     async def load(self) -> None:
         self.settings = await self.db.get_settings()
+        if self.settings.get("migr_unlock_watch") != "1":
+            # Watch entries alert on EVERY matching deployment. Older versions let an alert button lock an
+            # entry to one deployer, which silently hid later deployments by anyone else: remove those locks.
+            n = await self.db.clear_watch_deployer_locks()
+            if n:
+                log.info("removed deployer locks from %s watch entries", n)
+            await self.db.set_setting("migr_unlock_watch", "1")
+            self.settings["migr_unlock_watch"] = "1"
         await self.reload_shares()
         self._alerted.update(await self.db.recently_alerted_ids(time.time() - 86400))
         await self.reload_watch()

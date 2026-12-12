@@ -72,7 +72,11 @@ class EvmMonitor(BaseMonitor):
         super().__init__(cfg, sink)
         self.db = db
         self.rpc: Any = None
-        self.known = LRUSet(300_000)          # addresses known to pre-exist (factory heuristic)
+        self.known = LRUSet(300_000)          # addresses already handled (pre-existing, or new and emitted)
+        self._inflight: set[str] = set()      # addresses being resolved right now (WS worker vs. sweeper)
+        self.swept_to: Optional[int] = None   # lean mode: every block up to here was re-checked with eth_getLogs
+        self.sweep_every: Optional[float] = None
+        self.sweep_lag: Optional[int] = None
         self.seen_pending = LRUSet(200_000)   # pending tx hashes already handled
         self.pending_preds: dict[str, tuple[float, str]] = {}   # predicted address -> (seen_at, tx)
         self.awaiting: dict[str, Deployment] = {}               # INCLUDED, waiting for confirmation
@@ -112,18 +116,29 @@ class EvmMonitor(BaseMonitor):
             self.rpc = None
             await rpc.close()
 
+    @property
+    def catchup_limit(self) -> int:
+        """How far back to replay after a disconnect or restart. Lean mode replays with cheap eth_getLogs
+        calls, so it always covers at least an hour of blocks (restarts and updates must not lose tokens)."""
+        if not self.lean:
+            return self.cfg.max_catchup_blocks
+        return max(self.cfg.max_catchup_blocks, min(20_000, int(3600 / max(self.cfg.block_time, 0.1))))
+
     async def _init_cursor(self, head: int) -> None:
         if self.last_enqueued is None:
             saved = await self.db.get_cursor(self.cfg.key)
-            if saved is not None and 0 <= head - saved <= self.cfg.max_catchup_blocks:
+            if saved is not None and 0 <= head - saved <= self.catchup_limit:
                 self.last_enqueued = saved
                 self.log.info("resuming from block %s (head %s)", saved, head)
             else:
                 self.last_enqueued = head - 1
-        elif head - self.last_enqueued > self.cfg.max_catchup_blocks:
-            self.log.warning("gap of %s blocks is larger than max_catchup_blocks, skipping ahead",
-                             head - self.last_enqueued)
-            self.last_enqueued = head - self.cfg.max_catchup_blocks
+        else:
+            if self.lean and self.swept_to is not None:
+                self.last_enqueued = min(self.last_enqueued, self.swept_to)   # replay from the last verified block
+            if head - self.last_enqueued > self.catchup_limit:
+                self.log.warning("gap of %s blocks is larger than the catch-up limit, skipping ahead",
+                                 head - self.last_enqueued)
+                self.last_enqueued = head - self.catchup_limit
         self.last_done = self.last_enqueued
 
     async def _ws_session(self, rpc: WsJsonRpc, head: int) -> None:
@@ -214,16 +229,15 @@ class EvmMonitor(BaseMonitor):
             except (RpcError, asyncio.TimeoutError) as e:
                 self.status.pending_supported = False
                 self.log.info("pending transactions not available on this endpoint: %s", e)
-        # back-fill blocks missed while disconnected (logs only: cheap)
-        start = gap_from
-        while start <= head:
-            end = min(head, start + 99)
-            await self.process_range(start, end)
-            start = end + 1
+        # back-fill blocks missed while disconnected or restarting (logs only: cheap)
+        await self._sweep_range(gap_from, head)
+        self.swept_to = max(self.swept_to or 0, head)
+        await self.db.set_cursor(self.cfg.key, self.swept_to)
         self.last_enqueued = max(self.last_enqueued, head)
         self.last_done = self.last_enqueued
         async with asyncio.TaskGroup() as tg:
             tg.create_task(self._log_worker(log_q))
+            tg.create_task(self._sweeper())
             tg.create_task(self._pending_worker(pend_q))
             tg.create_task(self._watchdog(rpc))
             tg.create_task(self._lean_ticker())
@@ -235,7 +249,53 @@ class EvmMonitor(BaseMonitor):
             await asyncio.sleep(0.03)          # let logs of the same block arrive, then resolve together
             while not q.empty() and len(batch) < 500:
                 batch.append(q.get_nowait())
-            await self._handle_mint_logs(batch, {}, {})
+            try:
+                await self._handle_mint_logs(batch, {}, {})
+            except ConnectionLost:
+                raise
+            except Exception as e:  # noqa: BLE001
+                # not lost: the sweeper re-reads these blocks with eth_getLogs and retries them
+                self.log.warning("could not resolve %s new-token logs now (%s); the block sweep will retry", len(batch), e)
+
+    async def _sweep_range(self, a: int, b: int, activity: bool = True) -> None:
+        """eth_getLogs over [a, b] in chunks, halving a chunk the endpoint refuses (too many results)."""
+        start, size = a, 100
+        while start <= b:
+            end = min(b, start + size - 1)
+            try:
+                await self._process_range_lean(start, end, activity=activity)
+            except ConnectionLost:
+                raise
+            except Exception:
+                if size > 1:
+                    size = max(1, size // 2)
+                    continue
+                raise
+            start = end + 1
+            size = min(100, size * 2)
+
+    async def _sweeper(self) -> None:
+        """Safety net for the WebSocket log stream: public endpoints sometimes drop log notifications or
+        silently end a subscription while blocks keep coming. Every few seconds the blocks just behind the
+        head are re-read with eth_getLogs; tokens already handled are skipped, missed ones are alerted."""
+        while True:
+            every = self.sweep_every or max(5.0, 4 * self.cfg.block_time)
+            # the lag lets load-balanced nodes index a block before it is re-read
+            lag = self.sweep_lag if self.sweep_lag is not None else max(2, int(3 / max(self.cfg.block_time, 0.1)))
+            await asyncio.sleep(every)
+            head = self.status.last_block or 0
+            target = head - lag
+            if self.swept_to is None or target <= self.swept_to:
+                continue
+            frm = max(self.swept_to + 1, target - self.catchup_limit)
+            try:
+                await self._sweep_range(frm, target, activity=False)
+            except ConnectionLost:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log.warning("block sweep %s-%s failed: %s (will retry)", frm, target, e)
+                continue
+            self.swept_to = target
 
     async def _lean_ticker(self) -> None:
         while True:
@@ -243,9 +303,9 @@ class EvmMonitor(BaseMonitor):
             self.mark_online()
             self.last_done = self.last_enqueued
             now = time.time()
-            if now - self._last_cursor_save > 5 and self.last_done is not None:
+            if now - self._last_cursor_save > 5 and self.swept_to is not None:
                 self._last_cursor_save = now
-                await self.db.set_cursor(self.cfg.key, self.last_done)
+                await self.db.set_cursor(self.cfg.key, self.swept_to)   # restart replays from the last verified block
             await self.check_confirmations(self.status.last_block or 0)
 
     async def _confirm_ticker(self) -> None:
@@ -425,10 +485,10 @@ class EvmMonitor(BaseMonitor):
         if candidates:
             await asyncio.gather(*(self._emit(addr, c, blocks) for addr, c in candidates.items()))
 
-    async def _process_range_lean(self, a: int, b: int) -> None:
+    async def _process_range_lean(self, a: int, b: int, activity: bool = True) -> None:
         flt = {"fromBlock": hex(a), "toBlock": hex(b)}
         calls: list[tuple[str, list]] = [("eth_getLogs", [{**flt, "topics": [TRANSFER_TOPIC, ZERO_TOPIC]}])]
-        watched = sorted(self.sink.watched_addresses(self.cfg.key))
+        watched = sorted(self.sink.watched_addresses(self.cfg.key)) if activity else []
         if watched:
             calls.append(("eth_getLogs", [{**flt, "address": watched}]))
         res = await self._call_retry(calls, attempts=3)
@@ -456,20 +516,32 @@ class EvmMonitor(BaseMonitor):
         first_log: dict[str, dict] = {}
         for lg in logs:
             addr = lg["address"].lower()
-            if addr in self.known or addr in first_log:
+            if addr in self.known or addr in first_log or addr in self._inflight:
                 continue
             first_log[addr] = lg
         if not first_log:
             return
-        candidates: dict[str, dict] = {}
-        await self._resolve_new_contracts(first_log, txs, candidates)
-        if not candidates:
-            return
-        for n in {c["block"] for c in candidates.values()}:
-            if n not in blocks:
-                h, ts = await self._block_meta(n)
-                blocks[n] = {"hash": h, "timestamp": hex(ts) if ts else None}
-        await asyncio.gather(*(self._emit(addr, c, blocks) for addr, c in candidates.items()))
+        self._inflight.update(first_log)
+        try:
+            candidates: dict[str, dict] = {}
+            await self._resolve_new_contracts(first_log, txs, candidates)
+            if not candidates:
+                return
+            for n in {c["block"] for c in candidates.values()}:
+                if n not in blocks:
+                    h, ts = await self._block_meta(n)
+                    blocks[n] = {"hash": h, "timestamp": hex(ts) if ts else None}
+            res = await asyncio.gather(*(self._emit(addr, c, blocks) for addr, c in candidates.items()),
+                                       return_exceptions=True)
+            for addr, r in zip(candidates, res):
+                if isinstance(r, BaseException):
+                    if isinstance(r, ConnectionLost):
+                        raise r
+                    self.log.warning("emit %s failed: %s (will retry)", addr, r)
+                else:
+                    self.known.add(addr)      # only now: a failure above leaves it for the sweeper to retry
+        finally:
+            self._inflight.difference_update(first_log)
 
     def _remember_hash(self, n: int, h: Optional[str]) -> None:
         if h:
@@ -495,7 +567,6 @@ class EvmMonitor(BaseMonitor):
             via_lp = reg.get(recipient(first_log[a]) or "")
             if isinstance(code, Exception):
                 if via_lp:                      # minted straight to a known launchpad: a new token
-                    self.known.add(a)
                     new_addrs.append(a)
                     continue
                 if self.getcode_historical_ok:
@@ -504,9 +575,10 @@ class EvmMonitor(BaseMonitor):
                                              "using the first-mint-equals-total-supply check instead")
                 unproven.append(a)
                 continue
-            self.known.add(a)
             if code in ("0x", "0x0", None, "") or via_lp:
                 new_addrs.append(a)
+            else:
+                self.known.add(a)               # existed before this block: an old token minting more
         if unproven:
             # no historical state on this endpoint: a token whose first mint equals its whole supply is new
             sup = await gather_calls(self.rpc, [("eth_call", [{"to": a, "data": SEL_TOTAL_SUPPLY}, "latest"]) for a in unproven])
@@ -515,8 +587,9 @@ class EvmMonitor(BaseMonitor):
                     raise r
                 minted = hex_to_int(first_log[a].get("data") or "0x0") if (first_log[a].get("data") or "0x") != "0x" else None
                 if not isinstance(r, Exception) and minted and decode_uint(r) == minted:
-                    self.known.add(a)
                     new_addrs.append(a)
+                elif not isinstance(r, Exception) and minted:
+                    self.known.add(a)           # supply already larger than this mint: an existing token
         missing = sorted({first_log[a]["transactionHash"] for a in new_addrs if first_log[a]["transactionHash"] not in txs})
         if missing:
             got = await self._call_retry([("eth_getTransactionByHash", [h]) for h in missing], attempts=3)
@@ -606,7 +679,7 @@ class EvmMonitor(BaseMonitor):
             asyncio.create_task(self._retry_metadata(dep))
 
     async def _retry_metadata(self, dep: Deployment) -> None:
-        for delay in (2, 10, 30, 120):
+        for delay in (2, 10, 30, 120, 300, 900):   # some launchpads set name/ticker a little later
             await asyncio.sleep(delay)
             if self.rpc is None:
                 continue

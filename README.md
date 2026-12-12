@@ -16,8 +16,14 @@ expected latency per chain.
   new deployment has a matching name **or** the same ticker (alerted once), only to the user who added it, once
   per deployment. Mempool (pending) transactions are never reported as deployments.
   Alert: token name, ticker, network, contract address, deployment tx link, deployer, time detected.
-* 🎯 **Stricter matching**: lock an entry to a chain or a deployer wallet (or tap "👤 Only this deployer"
-  on an alert) so copycat tokens with the same name and ticker are ignored.
+* 🔁 **Every deployment alerts**: a watch entry stays active until you remove it. Each new deployment of a
+  matching name or ticker is alerted, however many times it was deployed before. Only the exact same
+  deployment (chain + contract address) is never alerted twice.
+* 🛟 **No missed tokens**: on EVM chains the blocks just behind the head are re-read with `eth_getLogs`
+  every few seconds (catches log notifications a WebSocket dropped), and after a restart or disconnect the
+  bot replays from the last checked block (at least the last hour). On Solana, missed pump.fun launches
+  are replayed from the launch account's transaction history.
+* 🎯 **Optional stricter matching**: lock an entry to a chain or (by editing it) a deployer wallet.
 * ⛓️ **Per-chain commands**: `/corewatch`, `/bscwatch`, `/ethwatch`, `/solwatch` (and `/rhwatch`, `/basewatch`) ask for
   name + ticker and watch only that chain. Setting a contract / mint address makes it match on the address.
 * 👥 **Team watchlist**: `/share @username` adds a person to the team (they must open the bot and tap Start

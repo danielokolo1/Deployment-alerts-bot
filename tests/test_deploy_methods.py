@@ -34,11 +34,12 @@ ETH_PAD = "0x" + "e7" * 20
 UNLISTED = "0x" + "99" * 20
 ERC20_INIT = "0x6080" + "95d89b41" + "313ce567" + "a9059cbb"
 CHAINS = {"bsc": (56, "BNB Smart Chain", {}), "core": (1116, "Core Chain", {"CorePad": [CORE_PAD]}),
-          "ethereum": (1, "Ethereum", {"EthPad": [ETH_PAD]}), "base": (8453, "Base", {})}
+          "ethereum": (1, "Ethereum", {"EthPad": [ETH_PAD]}), "base": (8453, "Base", {}),
+          "robinhood": (4663, "Robinhood Chain", {})}
 CLANKER = "0xe85a59c628f7d27878aceb4bf3b35733630083a9"
 BANKR_AIRLOCK = "0x660eaaedebc968f8f3694354fa8ec0b4c5ba8d12"
 LAUNCHPAD_OF = {"bsc": (FLAP_PORTAL, "Flap"), "core": (CORE_PAD, "CorePad"), "ethereum": (ETH_PAD, "EthPad"),
-                "base": (CLANKER, "Clanker")}
+                "base": (CLANKER, "Clanker"), "robinhood": ("0x26605f322f7ff986f381bb9a6e3f5dab0beaeb09", "Flap")}
 
 
 async def wait_for(cond, timeout=8.0):
@@ -114,7 +115,7 @@ async def team_got(bot, addr, n_before):
     return got[0]["text"]
 
 
-@pytest.mark.parametrize("key", ["bsc", "core", "ethereum", "base"])
+@pytest.mark.parametrize("key", ["bsc", "core", "ethereum", "robinhood", "base"])
 async def test_evm_traditional_and_launchpad(key):
     watch = [("Baby Peppin", "PEPPIN", key), ("Moon Dog", "MDOG", key)]
     async with evm_env(key, watch) as (chain, mon, disp, db, bot, ccfg):
