@@ -34,8 +34,11 @@ ETH_PAD = "0x" + "e7" * 20
 UNLISTED = "0x" + "99" * 20
 ERC20_INIT = "0x6080" + "95d89b41" + "313ce567" + "a9059cbb"
 CHAINS = {"bsc": (56, "BNB Smart Chain", {}), "core": (1116, "Core Chain", {"CorePad": [CORE_PAD]}),
-          "ethereum": (1, "Ethereum", {"EthPad": [ETH_PAD]})}
-LAUNCHPAD_OF = {"bsc": (FLAP_PORTAL, "Flap"), "core": (CORE_PAD, "CorePad"), "ethereum": (ETH_PAD, "EthPad")}
+          "ethereum": (1, "Ethereum", {"EthPad": [ETH_PAD]}), "base": (8453, "Base", {})}
+CLANKER = "0xe85a59c628f7d27878aceb4bf3b35733630083a9"
+BANKR_AIRLOCK = "0x660eaaedebc968f8f3694354fa8ec0b4c5ba8d12"
+LAUNCHPAD_OF = {"bsc": (FLAP_PORTAL, "Flap"), "core": (CORE_PAD, "CorePad"), "ethereum": (ETH_PAD, "EthPad"),
+                "base": (CLANKER, "Clanker")}
 
 
 async def wait_for(cond, timeout=8.0):
@@ -111,7 +114,7 @@ async def team_got(bot, addr, n_before):
     return got[0]["text"]
 
 
-@pytest.mark.parametrize("key", ["bsc", "core", "ethereum"])
+@pytest.mark.parametrize("key", ["bsc", "core", "ethereum", "base"])
 async def test_evm_traditional_and_launchpad(key):
     watch = [("Baby Peppin", "PEPPIN", key), ("Moon Dog", "MDOG", key)]
     async with evm_env(key, watch) as (chain, mon, disp, db, bot, ccfg):
@@ -267,3 +270,23 @@ def test_method_labels():
     assert deployment_method(d, bsc) == ("Launchpad", "Four.meme")
     d.source, d.factory = "direct", None
     assert deployment_method(d, bsc) == ("Traditional", None)
+
+
+async def test_base_launchpads_zora_and_bankr():
+    """Base: Zora coins (tx sent to the Zora factory) and Bankr tokens (minted into the Doppler Airlock
+    through a router that is not in the list) are both labelled with their launchpad."""
+    watch = [("Zora Frog", "ZFROG", "base"), ("Bankr Bot", "BNKRB", "any")]
+    async with evm_env("base", watch) as (chain, mon, disp, db, bot, ccfg):
+        tx, addr, logs = via_launchpad(chain, "0x777777751622c0d3258f214f9df38e35bf45baf3", "0x" + "51" * 20,
+                                       "0x" + "61" * 32, ("Zora Frog", "ZFROG", 18, 10 ** 27))
+        await chain.mine([tx], logs)
+        t = await team_got(bot, addr, 0)
+        assert "Launchpad Name:</b> Zora" in t and "Network:</b> 🔵 Base" in t
+        router = "0x" + "5e" * 20
+        token = "0x" + "52" * 20
+        chain.tokens[token] = ("Bankr Bot", "BNKRB", 18, 10 ** 27)
+        chain.code[token] = len(chain.blocks)
+        tx = {"hash": "0x" + "62" * 32, "from": DEPLOYER, "to": router, "nonce": "0x2", "input": "0x12345678"}
+        await chain.mine([tx], [mint_log(token, BANKR_AIRLOCK, "0x" + "62" * 32)])
+        t = await team_got(bot, token, 3)
+        assert "Launchpad Name:</b> Bankr (Doppler)" in t and "Name match + Ticker match" in t

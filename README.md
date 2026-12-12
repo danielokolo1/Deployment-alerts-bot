@@ -1,7 +1,7 @@
 # Multi-Chain Deployment Alert Bot
 
 A private Telegram bot that watches every new token deployment on
-**BNB Smart Chain, Solana, Ethereum, Robinhood Chain and Core Chain** and alerts you within seconds,
+**BNB Smart Chain, Solana, Ethereum, Robinhood Chain, Core Chain and Base** and alerts you within seconds,
 **only for the tokens you put on your watchlist**. It also has an upcoming-launchpad tracker and a
 live monitoring dashboard.
 
@@ -18,7 +18,7 @@ expected latency per chain.
   Alert: token name, ticker, network, contract address, deployment tx link, deployer, time detected.
 * 🎯 **Stricter matching**: lock an entry to a chain or a deployer wallet (or tap "👤 Only this deployer"
   on an alert) so copycat tokens with the same name and ticker are ignored.
-* ⛓️ **Per-chain commands**: `/corewatch`, `/bscwatch`, `/ethwatch`, `/solwatch` (and `/rhwatch`) ask for
+* ⛓️ **Per-chain commands**: `/corewatch`, `/bscwatch`, `/ethwatch`, `/solwatch` (and `/rhwatch`, `/basewatch`) ask for
   name + ticker and watch only that chain. Setting a contract / mint address makes it match on the address.
 * 👥 **Team watchlist**: `/share @username` adds a person to the team (they must open the bot and tap Start
   once). Everyone on the team sees and manages one shared watchlist (with "added by"), and every alert goes
@@ -44,6 +44,7 @@ expected latency per chain.
 | Solana | Helius Free (+ public endpoint backup, + PumpPortal free feed) | free |
 | Ethereum | Alchemy Free (+ PublicNode backup) | free |
 | Robinhood Chain | Alchemy Free (+ official RPC backup) | free |
+| Base | public Base + PublicNode RPCs (optional `BASE_WSS_URL`) | free |
 | BSC | PublicNode (no signup) | free |
 | Core | Official Core endpoint (+ dRPC backup) | free |
 | Server | Hetzner smallest VPS, or Oracle Cloud Always Free | ~$5/mo or $0 |
@@ -158,7 +159,7 @@ Data (deployment history, watchlist, launchpads, settings) lives in `./data/bot.
 
 ## Telegram commands
 
-`/menu` · `/corewatch` · `/bscwatch` · `/ethwatch` · `/solwatch` · `/rhwatch` · `/mywatchlist` · `/addtoken` ·
+`/menu` · `/corewatch` · `/bscwatch` · `/ethwatch` · `/solwatch` · `/rhwatch` · `/basewatch` · `/mywatchlist` · `/addtoken` ·
 `/share @user` · `/unshare @user` · `/launchpads` · `/addlaunchpad` · `/chains` ·
 `/settings` · `/status` · `/help` · `/cancel`
 

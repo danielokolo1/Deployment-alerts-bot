@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from .config import ChainConfig
 from .models import STAGE_LABEL, Deployment, Stage
 
-CHAIN_EMOJI = {"bsc": "🟡", "solana": "🟣", "ethereum": "🔷", "robinhood": "🪶", "core": "🟠"}
+CHAIN_EMOJI = {"bsc": "🟡", "solana": "🟣", "ethereum": "🔷", "robinhood": "🪶", "core": "🟠", "base": "🔵"}
 
 
 def esc(s) -> str:

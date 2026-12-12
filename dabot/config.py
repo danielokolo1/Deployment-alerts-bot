@@ -82,6 +82,17 @@ class Config:
     log_level: str = "INFO"
 
 
+def _bundled_chains(user_path: Path) -> dict:
+    for cand in (user_path.parent / "config.example.toml",
+                 Path(__file__).resolve().parent.parent / "config.example.toml"):
+        try:
+            if cand.exists() and cand.resolve() != user_path.resolve():
+                return _expand(tomllib.loads(cand.read_text())).get("chains", {})
+        except Exception:
+            continue
+    return {}
+
+
 def load_config(path: str | os.PathLike = "config.toml") -> Config:
     p = Path(path)
     if not p.exists():
@@ -93,7 +104,12 @@ def load_config(path: str | os.PathLike = "config.toml") -> Config:
     admins = [int(x) for x in re.split(r"[,\s]+", admins_raw) if x.strip().lstrip("-").isdigit()]
     extra = [int(x) for x in re.split(r"[,\s]+", str(tg.get("alert_chat_ids", ""))) if x.strip().lstrip("-").isdigit()]
     chains: dict[str, ChainConfig] = {}
-    for key, c in raw.get("chains", {}).items():
+    raw_chains = dict(raw.get("chains", {}))
+    # Chains added to the bot after install (e.g. Base) are taken from the bundled example config,
+    # so an existing config.toml picks them up on update without editing.
+    for key, c in _bundled_chains(p).items():
+        raw_chains.setdefault(key, c)
+    for key, c in raw_chains.items():
         known = set(ChainConfig.__dataclass_fields__)
         chains[key] = ChainConfig(key=key, **{k: v for k, v in c.items() if k in known and k != "key"})
     return Config(

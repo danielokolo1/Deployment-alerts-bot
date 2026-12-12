@@ -26,6 +26,12 @@ BUILTIN: dict[str, dict[str, str]] = {
     "robinhood": {
         "0x26605f322f7ff986f381bb9a6e3f5dab0beaeb09": "Flap",        # Flap router proxy
     },
+    "base": {
+        "0xe85a59c628f7d27878aceb4bf3b35733630083a9": "Clanker",     # Clanker v4 factory
+        "0x375c15db32d28cecdcab5c03ab889bf15cbd2c5e": "Clanker",     # Clanker v3.1 factory
+        "0x777777751622c0d3258f214f9df38e35bf45baf3": "Zora",        # Zora coin factory
+        "0x660eaaedebc968f8f3694354fa8ec0b4c5ba8d12": "Bankr (Doppler)",  # Doppler Airlock used by Bankr
+    },
     "solana": {
         PUMP_PROGRAM: "pump.fun",
         LAUNCHLAB_PROGRAM: "Raydium LaunchLab (letsbonk.fun)",

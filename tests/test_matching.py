@@ -53,7 +53,7 @@ async def test_end_to_end_on_every_chain(tmp_path):
     app.cfg.admin_ids = [42]
     ctx, log = ctx_for(app), []
     try:
-        chains = {"corewatch": "core", "bscwatch": "bsc", "ethwatch": "ethereum", "solwatch": "solana", "rhwatch": "robinhood"}
+        chains = {"corewatch": "core", "bscwatch": "bsc", "ethwatch": "ethereum", "solwatch": "solana", "rhwatch": "robinhood", "basewatch": "base"}
         for c in chains:
             await cmd(app, ctx, log, c)
             await say(ctx, log, "Baby Peppin")
@@ -82,18 +82,18 @@ async def test_end_to_end_on_every_chain(tmp_path):
                 for part in ("Watched:</b> Baby Peppin / $PEPPIN", "Token Name:", "Ticker:", "Network:", "Deployment Method",
                              "Transaction:", "Deployer / Creator", "Detection Time"):
                     assert part in t, part
-        assert n == 15
+        assert n == 18
         # the same deployment again (e.g. confirmation) is not alerted twice
         await app.disp.on_deployment(dep("Baby Peppin", "PEPPIN", chain="bsc", addr="0x" + f"{22:02x}" * 20))
         await settle()
-        assert len(bot.sent) == 15
+        assert len(bot.sent) == 18
     finally:
         await shutdown(app)
     # restart keeps the watchlist and the OR rule
     app, bot = await boot(path)
     app.cfg.admin_ids = [42]
     try:
-        assert len(await app.db.list_watch(user_id=42)) == 5
+        assert len(await app.db.list_watch(user_id=42)) == 6
         await app.disp.on_deployment(dep("Unrelated", "PEPPIN", chain="ethereum", addr="0x" + "f1" * 20))
         await settle()
         assert len(bot.sent) == 1 and "Ticker match" in bot.sent[0]["text"]

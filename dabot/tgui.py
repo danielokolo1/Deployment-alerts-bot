@@ -25,11 +25,11 @@ log = logging.getLogger(__name__)
 STATUS_EMOJI = {"Upcoming": "🗓", "Live": "🟢", "Completed": "✅"}
 STAGE_EMOJI = {Stage.PENDING: "⏳", Stage.INCLUDED: "📦", Stage.CONFIRMED: "✅", Stage.DROPPED: "⚠️"}
 HOME = B("🏠 Main menu", callback_data="m:main")
-# per-chain watch commands: /corewatch, /bscwatch, /ethwatch, /solwatch (+ /rhwatch)
-WATCH_COMMANDS = {"corewatch": "core", "bscwatch": "bsc", "ethwatch": "ethereum", "solwatch": "solana", "rhwatch": "robinhood"}
-CHAIN_ORDER = ["core", "bsc", "ethereum", "solana", "robinhood"]
+# per-chain watch commands: /corewatch, /bscwatch, /ethwatch, /solwatch (+ /rhwatch, /basewatch)
+WATCH_COMMANDS = {"corewatch": "core", "bscwatch": "bsc", "ethwatch": "ethereum", "solwatch": "solana", "rhwatch": "robinhood", "basewatch": "base"}
+CHAIN_ORDER = ["core", "bsc", "ethereum", "solana", "robinhood", "base"]
 CHAIN_GROUP = {"core": "Core Chain", "bsc": "BSC / BEP20", "ethereum": "Ethereum", "solana": "Solana",
-               "robinhood": "Robinhood Chain", "any": "Any chain"}
+               "robinhood": "Robinhood Chain", "base": "Base", "any": "Any chain"}
 
 WATCH_FIELDS = {"name": "Token name", "symbol": "Ticker", "chain": "Blockchain", "address": "Contract / mint address",
                 "deployer": "Deployer wallet"}
@@ -735,7 +735,7 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_chat.send_message(
         "<b>How it works</b>\nAdd a token (name + ticker). The bot scans every new deployment on all chains and "
         "alerts you only when one matches your watchlist. Nothing else is sent.\n\n"
-        "<b>Commands</b>\n/menu: main menu\n/corewatch · /bscwatch · /ethwatch · /solwatch · /rhwatch: watch a token on that chain\n"
+        "<b>Commands</b>\n/menu: main menu\n/corewatch · /bscwatch · /ethwatch · /solwatch · /rhwatch · /basewatch: watch a token on that chain\n"
         "/mywatchlist: my watchlist\n/addtoken: add a token (choose the chain)\n"
         "/share @user: add a person to the team · /unshare @user\n"
         "/check &lt;address&gt;: did the bot see this token, and does it match the watchlist?\n/launchpads: upcoming launchpads\n/addlaunchpad: add a launchpad\n"
@@ -965,6 +965,7 @@ BOT_COMMANDS = [
     BotCommand("corewatch", "Watch a Core Chain token"), BotCommand("bscwatch", "Watch a BSC / BEP20 token"),
     BotCommand("ethwatch", "Watch an Ethereum token"), BotCommand("solwatch", "Watch a Solana token"),
     BotCommand("rhwatch", "Watch a Robinhood Chain token"),
+    BotCommand("basewatch", "Watch a Base token"),
     BotCommand("mywatchlist", "My Watchlist"), BotCommand("check", "Check a token address"), BotCommand("addtoken", "Add Token to Watchlist (any chain)"),
     BotCommand("launchpads", "Upcoming launchpads"), BotCommand("addlaunchpad", "Add a launchpad"),
     BotCommand("chains", "Supported blockchains"), BotCommand("settings", "Settings"),

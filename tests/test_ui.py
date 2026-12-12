@@ -82,6 +82,7 @@ def make_cfg():
         "ethereum": ChainConfig(key="ethereum", type="evm", name="Ethereum", short="ETH", explorer="https://etherscan.io", chain_id=1),
         "robinhood": ChainConfig(key="robinhood", type="evm", name="Robinhood Chain", short="RH", explorer="https://robinhoodchain.blockscout.com", chain_id=4663),
         "core": ChainConfig(key="core", type="evm", name="Core Chain", short="CORE", explorer="https://scan.coredao.org", chain_id=1116),
+        "base": ChainConfig(key="base", type="evm", name="Base", short="BASE", explorer="https://basescan.org", chain_id=8453),
     }
     for c in chains.values():
         c.enabled = False      # don't start network monitors in UI tests

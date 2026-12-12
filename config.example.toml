@@ -111,3 +111,23 @@ pending = true
 detect_factory_tokens = true
 max_catchup_blocks = 200
 poll_interval = 1
+
+[chains.base]
+type = "evm"
+name = "Base"
+short = "BASE"
+chain_id = 8453
+native = "ETH"
+# Free public endpoints work out of the box; put a provider URL (Alchemy / QuickNode / Helius-like)
+# in BASE_WSS_URL / BASE_HTTP_URL in .env for the best speed. Endpoints fail over automatically.
+wss = ["${BASE_WSS_URL}", "wss://base-rpc.publicnode.com", "wss://base.drpc.org"]
+http = ["${BASE_HTTP_URL}", "https://mainnet.base.org", "https://base-rpc.publicnode.com", "https://base.drpc.org"]
+explorer = "https://basescan.org"
+mode = "lean"
+block_time = 2
+confirm = "depth:3"
+pending = false              # OP Stack L2: no public mempool
+detect_factory_tokens = true
+max_catchup_blocks = 300
+poll_interval = 1.0
+stall_timeout = 60
