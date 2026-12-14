@@ -67,7 +67,7 @@ def app_of(ctx: ContextTypes.DEFAULT_TYPE) -> App:
 def is_allowed(app: App, user) -> bool:
     if user is None:
         return False
-    if user.id in app.cfg.admin_ids:
+    if user.id in app.cfg.admin_ids or user.id in app.disp.share_ids:
         return True
     return bool(user.username) and user.username.lower() in app.disp.share_usernames
 
@@ -80,8 +80,12 @@ async def auth_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if known.get(user.id) != user.username:   # learn username -> id (needed to message shared users)
             known[user.id] = user.username
             await app.db.remember_user(user.id, user.username)
-            if user.id not in app.cfg.admin_ids:
+            if user.id not in app.cfg.admin_ids and user.id not in app.disp.share_ids:
                 await app.disp.reload_shares()
+                if user.id in app.disp.share_ids:
+                    name = f"@{user.username}" if user.username else str(user.id)
+                    await app.disp.notify(f"✅ <b>{esc(name)}</b> opened the bot and now has full access: same watchlist, "
+                                          "same alerts and notifications, same commands.", priority=True)
         return
     if update.callback_query:
         await update.callback_query.answer("Not authorised.", show_alert=True)
@@ -385,8 +389,8 @@ async def screen_settings(app: App) -> tuple[str, KB]:
             f"⏰ Launch reminders: 24h <b>{onoff(d.on('reminder_24h'))}</b> · 1h <b>{onoff(d.on('reminder_1h'))}</b>\n"
             f"🌍 Time zone: <b>{esc(d.s('timezone', 'UTC'))}</b>\n\n"
             f"Admins: {', '.join(str(a) for a in app.cfg.admin_ids)}\n"
-            f"👥 Also receiving your alerts: {', '.join('@' + esc(u) for u in d.share_usernames) or 'nobody'}"
-            f" ({len(d.share_ids)} opened the bot)\n<i>Add with /share @username, remove with /unshare @username</i>")
+            f"👥 Team with full access: {', '.join('@' + esc(u) for u in d.share_usernames) or 'nobody'}"
+            f" ({len(d.share_ids)} connected)\n<i>Add with /share @username, remove with /unshare @username</i>")
     kb = KB([
         [B(f"🔔 Alerts {onoff(d.on('alerts_enabled'))}", callback_data="s:t:alerts_enabled:settings")],
         [B("📍 Activity summary interval", callback_data="s:thr")],
@@ -640,13 +644,11 @@ def parse_usernames(text: str) -> list[str]:
 
 async def cmd_share(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """/share @user1 @user2: these users may use the bot and also receive your watchlist alerts."""
-    app = app_of(ctx)
-    if update.effective_user.id not in app.cfg.admin_ids:
-        await update.effective_chat.send_message("Only the bot owner can do this.")
-        return
+    app = app_of(ctx)    # every team member has the same permissions, including managing the team
     names = parse_usernames(" ".join(ctx.args or []))
-    if not names:
-        await update.effective_chat.send_message("Usage: /share @username1 @username2")
+    if not names:   # no names: show who is on the team and whether each has connected
+        await update.effective_chat.send_message(*share_summary(app, "Add people with /share @username1 @username2"),
+                                                 parse_mode=ParseMode.HTML)
         return
     cur = app.disp.share_usernames
     await app.db.set_setting("share_usernames", ",".join(dict.fromkeys(cur + names)))
@@ -656,9 +658,6 @@ async def cmd_share(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_unshare(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     app = app_of(ctx)
-    if update.effective_user.id not in app.cfg.admin_ids:
-        await update.effective_chat.send_message("Only the bot owner can do this.")
-        return
     names = set(parse_usernames(" ".join(ctx.args or [])))
     await app.db.set_setting("share_usernames", ",".join(u for u in app.disp.share_usernames if u not in names))
     await app.disp.reload_settings()
@@ -667,8 +666,10 @@ async def cmd_unshare(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 def share_summary(app: App, head: str) -> tuple[str]:
     names = app.disp.share_usernames
-    lines = [head, "", "<b>People who also receive your alerts:</b>"]
-    lines += [f"• @{esc(n)}" for n in names] or ["<i>nobody yet</i>"]
+    members = app.disp.share_members
+    lines = [head, "", "<b>Team members with full access</b> (same watchlist, alerts and commands):"]
+    lines += [f"• @{esc(n)}: " + ("✅ connected" if n in members else "⏳ hasn't tapped Start yet") for n in names] \
+        or ["<i>nobody yet</i>"]
     lines.append("\nEach person must open this bot and tap <b>Start</b> once. Telegram doesn't let a bot "
                  "message anyone who hasn't done that. Remove someone with /unshare @username")
     return ("\n".join(lines),)

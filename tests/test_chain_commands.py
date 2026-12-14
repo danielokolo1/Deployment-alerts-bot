@@ -136,15 +136,15 @@ async def test_share_alerts_with_other_users(tmp_path):
         # strangers are blocked until shared
         with pytest.raises(ApplicationHandlerStop):
             await tgui.auth_gate(upd(log, text="/start", uid=501, username="BestloveB"), ctx)
-        # only the owner can share
-        await cmd(app, ctx, log, "share", uid=501, args=["@x1234"])
-        assert "Only the bot owner" in log[-1][1]
         await cmd(app, ctx, log, "share", args=["@BestloveB", "@CEPHASOBEN123"])
         assert "@bestloveb" in log[-1][1] and "@cephasoben123" in log[-1][1] and "Start" in log[-1][1]
         # they press Start once: allowed in, and their id is learned
         await tgui.auth_gate(upd(log, text="/start", uid=501, username="BestloveB"), ctx)
         await tgui.auth_gate(upd(log, text="/start", uid=502, username="Cephasoben123"), ctx)
         assert sorted(app.disp.share_ids) == [501, 502]
+        await settle()
+        assert sum("now has full access" in x["text"] for x in bot.sent) == 5   # joins announced to the team
+        bot.sent.clear()
         # owner's watchlist alert goes to owner + both shared users
         await cmd(app, ctx, log, "bscwatch")
         await say(ctx, log, "Shared Token")
@@ -165,5 +165,67 @@ async def test_share_alerts_with_other_users(tmp_path):
         assert app.disp.share_ids == [502]
         with pytest.raises(ApplicationHandlerStop):
             await tgui.auth_gate(upd(log, text="hi", uid=501, username="BestloveB"), ctx)
+    finally:
+        await shutdown(app)
+
+
+async def test_three_new_members_get_identical_access(tmp_path):
+    """/share for three more people: each, on their own account, gets every alert and notification,
+    uses every feature, can manage the team, and keeps access after a username change or restart."""
+    path = str(tmp_path / "team3.db")
+    app, bot = await boot(path)
+    app.cfg.admin_ids = [42]
+    ctx, log = ctx_for(app), []
+    new = {601: "Jonathan_Chubi", 602: "Emmanuelvictor", 603: "Freshoil25"}
+    try:
+        await tgui.auth_gate(upd(log, text="/start", uid=42, username="owner"), ctx)
+        await cmd(app, ctx, log, "share", args=["@" + n for n in new.values()])
+        assert all(f"@{n.lower()}: ⏳" in log[-1][1] for n in new.values()), log[-1][1]
+        for uid, name in new.items():
+            await tgui.auth_gate(upd(log, text="/start", uid=uid, username=name), ctx)
+        assert sorted(app.disp.share_ids) == [601, 602, 603]
+        assert sorted(app.disp.team_chats) == [42, 601, 602, 603]
+        assert sorted(app.disp.recipients) == [42, 601, 602, 603]       # system notifications too
+        await cmd(app, ctx, log, "share", uid=603, args=[])             # a member sees the team status
+        assert all(f"@{n.lower()}: ✅ connected" in log[-1][1] for n in new.values())
+        await settle()
+        bot.sent.clear()
+
+        # a new member adds a token (any chain); every member gets each deployment alert once
+        await cmd(app, ctx, log, "basewatch", uid=602)
+        await say(ctx, log, "Fresh Oil", uid=602)
+        await say(ctx, log, "FOIL", uid=602)
+        assert "watching Base" in log[-1][1], log[-3:]
+        for i, chain in enumerate(["base", "base", "base"]):
+            await app.disp.on_deployment(d(chain, "0x" + f"{0x61 + i:02x}" * 20, "Fresh Oil", "FOIL"))
+        t0 = time.time()      # sender is rate-limited per chat (burst 5, then 1/s)
+        while len(bot.sent) < 12 and time.time() - t0 < 10:
+            await settle()
+        for i in range(3):
+            addr = "0x" + f"{0x61 + i:02x}" * 20
+            assert sorted(x["chat_id"] for x in bot.sent if addr in x["text"]) == [42, 601, 602, 603]
+        # system notifications (e.g. the bot started message) reach everyone
+        await app.disp.notify("✅ <b>Deployment alert bot started</b>")
+        t0 = time.time()      # sender is rate-limited per chat (burst 5, then 1/s)
+        while sum("bot started" in x["text"] for x in bot.sent) < 4 and time.time() - t0 < 10:
+            await settle()
+        assert sorted(x["chat_id"] for x in bot.sent if "bot started" in x["text"]) == [42, 601, 602, 603]
+        # another member removes the entry: shared list for everyone
+        w = (await app.db.list_watch())[0]
+        await tgui.on_callback(upd(log, data=f"w:dd:{w['id']}", uid=601, username="Jonathan_Chubi"), ctx)
+        assert await app.db.list_watch() == []
+
+        # a member changes their Telegram username: still has access (tied to the user id)
+        await tgui.auth_gate(upd(log, text="/menu", uid=603, username="FreshOilNew"), ctx)
+        assert 603 in app.disp.share_ids
+    finally:
+        await shutdown(app)
+
+    # restart: everyone keeps access and alerts
+    app, bot = await boot(path)
+    app.cfg.admin_ids = [42]
+    await app.disp.reload_shares()
+    try:
+        assert sorted(app.disp.team_chats) == [42, 601, 602, 603]
     finally:
         await shutdown(app)

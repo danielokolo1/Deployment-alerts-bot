@@ -71,6 +71,11 @@ async def setup_team(app):
     for uid in (F1, F2):
         await t.gate(uid)            # friends tap Start once
     assert sorted(app.disp.team_chats) == [OWNER, F1, F2]
+    # each new member's first visit is announced to the team so far (2 + 3 messages)
+    bot = app.disp.bot
+    await wait_sent(bot, 5)
+    assert sum("now has full access" in s["text"] for s in bot.sent) == 5
+    bot.sent.clear()
     return t
 
 

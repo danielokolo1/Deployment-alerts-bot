@@ -17,6 +17,7 @@ authorised user (admins + users added with /share). Random deployments are never
 from __future__ import annotations
 
 import asyncio
+import json
 import collections
 import logging
 import re
@@ -207,7 +208,26 @@ class Dispatcher:
 
     async def reload_shares(self) -> None:
         """Telegram ids of the shared users who have opened the bot (a bot can only message users who started it)."""
-        self.share_ids = list((await self.db.user_ids_for(self.share_usernames)).values())
+        names = self.share_usernames
+        members = self.share_members
+        # usernames are only used to recognise someone the first time they open the bot; from then on
+        # access is tied to their permanent Telegram user id (survives username changes)
+        found = await self.db.user_ids_for([u for u in names if u not in members])
+        if found:
+            members.update(found)
+        members = {u: i for u, i in members.items() if u in names}
+        if members != self.share_members:
+            await self.db.set_setting("share_members", json.dumps(members))
+            self.settings["share_members"] = json.dumps(members)
+        self.share_ids = list(dict.fromkeys(members[u] for u in names if u in members))
+
+    @property
+    def share_members(self) -> dict[str, int]:
+        """username (as added with /share) -> Telegram user id, learned when that person opens the bot."""
+        try:
+            return {str(k): int(v) for k, v in json.loads(self.s("share_members", "{}") or "{}").items()}
+        except (ValueError, TypeError, AttributeError):
+            return {}
 
     async def reload_watch(self) -> None:
         self._watch = await self.db.list_watch()
@@ -241,8 +261,8 @@ class Dispatcher:
 
     @property
     def recipients(self) -> list[int]:
-        out = list(dict.fromkeys(self.cfg.admin_ids + self.cfg.alert_chat_ids))
-        return out
+        """Everyone on the team (owner + shared users) and any extra alert chats get every bot message."""
+        return list(dict.fromkeys(list(self.cfg.admin_ids) + self.share_ids + list(self.cfg.alert_chat_ids)))
 
     def s(self, key: str, default: str = "1") -> str:
         return self.settings.get(key, default)
